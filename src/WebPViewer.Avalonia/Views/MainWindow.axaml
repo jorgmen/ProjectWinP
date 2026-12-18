@@ -1,0 +1,15 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="WebPViewer.Avalonia.Views.MainWindow"
+        Title="WebP Viewer"
+        Width="1200" Height="800">
+
+    <Grid>
+        <!-- TODO: Phase 2, Sprint 5 — Port main layout from WinUI -->
+        <TextBlock Text="WebP Viewer — Avalonia (Phase 2)"
+                   HorizontalAlignment="Center"
+                   VerticalAlignment="Center"
+                   Opacity="0.5"
+                   FontSize="18" />
+    </Grid>
+</Window>

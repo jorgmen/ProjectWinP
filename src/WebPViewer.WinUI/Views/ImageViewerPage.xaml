@@ -1,0 +1,19 @@
+<Page
+    x:Class="WebPViewer.WinUI.Views.ImageViewerPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:WebPViewer.WinUI.Views">
+
+    <Grid>
+        <!-- 
+            Image viewer functionality is now integrated directly into MainWindow.
+            This page is retained for potential future Frame-based navigation 
+            in multi-view scenarios (e.g., directory browsing in Sprint 4).
+        -->
+        <TextBlock Text="Image viewer — integrated into MainWindow"
+                   HorizontalAlignment="Center"
+                   VerticalAlignment="Center"
+                   Opacity="0.5"
+                   Style="{StaticResource SubtitleTextBlockStyle}" />
+    </Grid>
+</Page>

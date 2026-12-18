@@ -1,0 +1,9 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="WebPViewer.Avalonia.Views.ExportDialog">
+
+    <StackPanel Spacing="16" MinWidth="400">
+        <!-- TODO: Phase 2 — Port export dialog from WinUI -->
+        <TextBlock Text="ExportDialog — Coming in Phase 2" Opacity="0.5" />
+    </StackPanel>
+</UserControl>
