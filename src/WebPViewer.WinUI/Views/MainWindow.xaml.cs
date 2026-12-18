@@ -14,6 +14,7 @@ using WebPViewer.Core.Settings;
 using WebPViewer.Shared.Abstractions;
 using WebPViewer.Shared.ViewModels;
 using WebPViewer.WinUI.Converters;
+using WebPViewer.WinUI.Platform;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Storage;
 
@@ -46,6 +47,12 @@ public sealed partial class MainWindow : Window
 
     /// <summary>Incremented on every load so a slow, superseded load can detect it.</summary>
     private int _loadGeneration;
+
+    /// <summary>
+    /// Background decode currently writing into <see cref="_frameBitmap"/>. Awaited before
+    /// the bitmap is written again, so two loads never write the same buffer at once.
+    /// </summary>
+    private Task _frameBitmapWrite = Task.CompletedTask;
 
     // ── Task 4.1 — Directory browsing ───────────────────────────────────────
 
@@ -239,14 +246,22 @@ public sealed partial class MainWindow : Window
 
                 _animation = reader;
                 await reader.SeekAsync(0);
+                await WaitForFrameBitmapWriteAsync();
                 if (generation != _loadGeneration) return;
                 DisplayFrame(reader.FrameBuffer, reader.Width, reader.Height);
             }
             else
             {
-                var frameData = await _imagePipeline.GetFrameAsync(image, 0);
+                // Static: decode straight into the bitmap's own pixel buffer —
+                // no intermediate array, nothing cached.
+                await WaitForFrameBitmapWriteAsync();
                 if (generation != _loadGeneration) return;
-                DisplayFrame(frameData, image.Width, image.Height);
+
+                var bitmap = EnsureFrameBitmap(image.Width, image.Height);
+                _frameBitmapWrite = _imagePipeline.DecodeFrameIntoAsync(image, 0, PixelBufferMemory.For(bitmap));
+                await _frameBitmapWrite;
+                if (generation != _loadGeneration) return;
+                PresentFrameBitmap();
             }
 
             // Update UI state
@@ -320,17 +335,43 @@ public sealed partial class MainWindow : Window
     /// </summary>
     private void DisplayFrame(byte[] bgraPixels, int width, int height)
     {
+        var bitmap = EnsureFrameBitmap(width, height);
+        bgraPixels.CopyTo(0, bitmap.PixelBuffer, 0u, width * height * 4);
+        PresentFrameBitmap();
+    }
+
+    /// <summary>Returns the shared bitmap, creating a new one only when the size changes.</summary>
+    private WriteableBitmap EnsureFrameBitmap(int width, int height)
+    {
         if (_frameBitmap is null || _frameBitmap.PixelWidth != width || _frameBitmap.PixelHeight != height)
         {
             _frameBitmap = new WriteableBitmap(width, height);
         }
+        return _frameBitmap;
+    }
 
-        bgraPixels.CopyTo(0, _frameBitmap.PixelBuffer, 0u, width * height * 4);
+    /// <summary>Pushes the shared bitmap's pixels to the screen.</summary>
+    private void PresentFrameBitmap()
+    {
+        if (_frameBitmap is null) return;
+
         _frameBitmap.Invalidate();
-
         if (!ReferenceEquals(ImageDisplay.Source, _frameBitmap))
         {
             ImageDisplay.Source = _frameBitmap;
+        }
+    }
+
+    /// <summary>Waits for a previous background decode into the shared bitmap (errors are reported by that load).</summary>
+    private async Task WaitForFrameBitmapWriteAsync()
+    {
+        try
+        {
+            await _frameBitmapWrite;
+        }
+        catch
+        {
+            // Already surfaced by the load that started it.
         }
     }
 
@@ -997,10 +1038,10 @@ public sealed partial class MainWindow : Window
         try
         {
             var image = await _imagePipeline.LoadAsync(filePath);
-            var frameData = await _imagePipeline.GetFrameAsync(image, 0);
 
+            // Decode straight into the new bitmap's pixel buffer (no intermediate array).
             var bitmap = new WriteableBitmap(image.Width, image.Height);
-            frameData.CopyTo(bitmap.PixelBuffer);
+            await _imagePipeline.DecodeFrameIntoAsync(image, 0, PixelBufferMemory.For(bitmap));
             bitmap.Invalidate();
             SlideshowImageDisplay.Source = bitmap;
         }

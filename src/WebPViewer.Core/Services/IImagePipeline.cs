@@ -41,4 +41,16 @@ public interface IImagePipeline
     /// <param name="image">An animated image previously returned by <see cref="LoadAsync"/>.</param>
     /// <param name="ct">Cancellation token.</param>
     Task<Decoding.IAnimationSession> OpenAnimationAsync(WebPImage image, CancellationToken ct = default);
+
+    /// <summary>
+    /// Decodes a frame straight into <paramref name="destination"/> (typically the
+    /// native pixel buffer of a UI bitmap) on a background thread. Nothing is cached
+    /// and no intermediate array is allocated when the decoder supports it.
+    /// </summary>
+    /// <param name="image">The image to decode a frame from.</param>
+    /// <param name="frameIndex">Zero-based frame index.</param>
+    /// <param name="destination">BGRA8888 buffer of at least <c>Width * Height * 4</c> bytes.
+    /// It must stay valid, and must not be read, until the returned task completes.</param>
+    /// <param name="ct">Cancellation token.</param>
+    Task DecodeFrameIntoAsync(WebPImage image, int frameIndex, Memory<byte> destination, CancellationToken ct = default);
 }

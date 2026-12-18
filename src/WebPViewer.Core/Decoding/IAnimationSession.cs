@@ -47,3 +47,17 @@ public interface IAnimatedImageDecoder
     /// <summary>Opens a sequential frame reader for the animated image at <paramref name="filePath"/>.</summary>
     IAnimationSession OpenAnimation(string filePath);
 }
+
+/// <summary>
+/// Implemented by decoders that can write a frame straight into a caller-owned
+/// buffer (for example the native pixel buffer of a UI bitmap), avoiding an
+/// intermediate managed array per image.
+/// </summary>
+public interface IDirectFrameDecoder
+{
+    /// <summary>
+    /// Decodes <paramref name="frameIndex"/> as BGRA8888 (straight alpha) into
+    /// <paramref name="destination"/>, which must hold at least <c>Width * Height * 4</c> bytes.
+    /// </summary>
+    void DecodeFrameInto(string filePath, int frameIndex, Span<byte> destination);
+}

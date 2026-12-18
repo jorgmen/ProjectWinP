@@ -11,7 +11,7 @@ namespace WebPViewer.Core.Decoding;
 /// and extract per-frame durations, reusing the existing animation loop
 /// infrastructure (<see cref="AnimationFrame"/>).
 /// </summary>
-public class SkiaImageDecoder : IImageDecoder, IAnimatedImageDecoder
+public class SkiaImageDecoder : IImageDecoder, IAnimatedImageDecoder, IDirectFrameDecoder
 {
     // ── Supported extensions ────────────────────────────────────────────────
 
@@ -89,23 +89,50 @@ public class SkiaImageDecoder : IImageDecoder, IAnimatedImageDecoder
         ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
         ArgumentOutOfRangeException.ThrowIfNegative(frameIndex);
 
-        using var fileStream = File.OpenRead(filePath);
-        using var codec = SKCodec.Create(fileStream)
-            ?? throw new InvalidOperationException($"SkiaSharp could not decode '{filePath}'.");
-
-        var info = new SKImageInfo(codec.Info.Width, codec.Info.Height,
-                                   SKColorType.Bgra8888, SKAlphaType.Unpremul);
+        using var data = OpenData(filePath);
+        using var codec = CreateCodec(data, filePath);
+        var info = BgraInfo(codec);
 
         // Zero-initialised: animated frames may not cover the whole canvas.
         var pixels = new byte[info.BytesSize];
-
-        // For frameIndex > 0 Skia composites the frame itself, decoding any
-        // required prior frame (disposal / blending) internally — one call
-        // instead of decoding every frame from 0..frameIndex.
-        var options = codec.FrameCount > 1 ? new SKCodecOptions(frameIndex) : new SKCodecOptions();
-        DecodeInto(codec, info, pixels, options);
+        DecodeInto(codec, info, pixels, FrameOptions(codec, frameIndex));
         return pixels;
     }
+
+    /// <inheritdoc />
+    public void DecodeFrameInto(string filePath, int frameIndex, Span<byte> destination)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
+        ArgumentOutOfRangeException.ThrowIfNegative(frameIndex);
+
+        using var data = OpenData(filePath);
+        using var codec = CreateCodec(data, filePath);
+        var info = BgraInfo(codec);
+
+        if (destination.Length < info.BytesSize)
+            throw new ArgumentException($"Destination must be at least {info.BytesSize} bytes.", nameof(destination));
+
+        // Animated frames may not cover the whole canvas: start from transparent.
+        if (codec.FrameCount > 1)
+            destination[..info.BytesSize].Clear();
+
+        DecodeInto(codec, info, destination, FrameOptions(codec, frameIndex));
+    }
+
+    // SKData.Create(path) lets Skia read the file natively (no managed stream adapter).
+    private static SKData OpenData(string filePath)
+        => SKData.Create(filePath) ?? throw new InvalidOperationException($"Could not read '{filePath}'.");
+
+    private static SKCodec CreateCodec(SKData data, string filePath)
+        => SKCodec.Create(data) ?? throw new InvalidOperationException($"SkiaSharp could not decode '{filePath}'.");
+
+    private static SKImageInfo BgraInfo(SKCodec codec)
+        => new(codec.Info.Width, codec.Info.Height, SKColorType.Bgra8888, SKAlphaType.Unpremul);
+
+    // For frameIndex > 0 Skia composites the frame itself, decoding any required
+    // prior frame (disposal / blending) internally.
+    private static SKCodecOptions FrameOptions(SKCodec codec, int frameIndex)
+        => codec.FrameCount > 1 ? new SKCodecOptions(frameIndex) : new SKCodecOptions();
 
     /// <inheritdoc />
     public IReadOnlyList<AnimationFrame> DecodeAllFrames(string filePath)

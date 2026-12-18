@@ -16,7 +16,7 @@ namespace WebPViewer.Core.Decoding;
 ///   <item><description>Compressed bytes are read once into a pinned array; libwebp reads them in place.</description></item>
 /// </list>
 /// </remarks>
-public class WebPDecoder : IWebPDecoder, IAnimatedImageDecoder
+public class WebPDecoder : IWebPDecoder, IAnimatedImageDecoder, IDirectFrameDecoder
 {
     /// <summary>
     /// Frames with a duration at or below this value are shown for
@@ -24,6 +24,12 @@ public class WebPDecoder : IWebPDecoder, IAnimatedImageDecoder
     /// </summary>
     private const int MinFrameDurationMs = 10;
     private const int DefaultFrameDurationMs = 100;
+
+    /// <summary>
+    /// Bytes read from the start of a file to obtain static-image metadata.
+    /// libwebp only needs the RIFF/VP8/VP8L/VP8X headers for <c>WebPGetInfo</c>.
+    /// </summary>
+    private const int MetadataHeaderBytes = 64 * 1024;
 
     /// <inheritdoc />
     public IReadOnlyList<string> SupportedExtensions { get; } = new[] { ".webp" };
@@ -35,8 +41,35 @@ public class WebPDecoder : IWebPDecoder, IAnimatedImageDecoder
     /// <inheritdoc />
     public WebPImage LoadMetadata(string filePath)
     {
-        byte[] data = ReadFile(filePath, pinned: false);
-        return BuildMetadata(data, filePath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
+        using var fs = OpenRead(filePath);
+        long length = fs.Length;
+        if (length == 0) throw new ArgumentException("Stream is empty", nameof(filePath));
+
+        // Static images: the headers are enough — don't read megabytes of pixel data
+        // just to learn the dimensions. Animated images need every ANMF header,
+        // so they fall back to reading the whole file.
+        if (length > MetadataHeaderBytes)
+        {
+            byte[] header = new byte[MetadataHeaderBytes];
+            fs.ReadExactly(header);
+            if (!WebPContainer.IsAnimated(header)
+                && NativeInterop.WebPGetInfo(header, (nuint)header.Length, out int w, out int h) != 0)
+            {
+                return new WebPImage
+                {
+                    FilePath = filePath,
+                    Width = w,
+                    Height = h,
+                    FrameCount = 1,
+                    FileSizeBytes = length,
+                    Format = ImageFormat.WebP
+                };
+            }
+            fs.Position = 0;
+        }
+
+        return BuildMetadata(ReadStream(fs, pinned: false), filePath);
     }
 
     /// <inheritdoc />
@@ -49,6 +82,26 @@ public class WebPDecoder : IWebPDecoder, IAnimatedImageDecoder
     /// <inheritdoc />
     public IReadOnlyList<AnimationFrame> DecodeAllFrames(string filePath)
         => DecodeAllFramesCore(ReadFile(filePath, pinned: true));
+
+    /// <inheritdoc />
+    public void DecodeFrameInto(string filePath, int frameIndex, Span<byte> destination)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(frameIndex);
+
+        // Static images don't need a pinned copy: the P/Invoke marshaller pins the array for the call.
+        byte[] data = ReadFile(filePath, pinned: false);
+        if (frameIndex == 0 && !WebPContainer.IsAnimated(data))
+        {
+            DecodeStaticInto(data, destination);
+            return;
+        }
+
+        // Animated frame: libwebp keeps pointers into the data for the decoder's lifetime.
+        byte[] pinned = GC.AllocateUninitializedArray<byte>(data.Length, pinned: true);
+        data.CopyTo(pinned, 0);
+        using var session = WebPAnimationSession.Create(pinned);
+        session.SeekToFrame(frameIndex, destination);
+    }
 
     /// <inheritdoc />
     public IAnimationSession OpenAnimation(string filePath)
@@ -208,20 +261,39 @@ public class WebPDecoder : IWebPDecoder, IAnimatedImageDecoder
             throw new InvalidDataException("Invalid WebP data.");
         }
 
-        // Decode straight into a managed buffer (no intermediate native allocation).
         byte[] pixels = GC.AllocateUninitializedArray<byte>(w * h * 4);
+        DecodeStaticInto(data, pixels);
+        return pixels;
+    }
+
+    /// <summary>
+    /// Decodes a static WebP straight into <paramref name="destination"/>
+    /// (no native allocation, no intermediate copy).
+    /// </summary>
+    private static void DecodeStaticInto(byte[] data, Span<byte> destination)
+    {
+        if (NativeInterop.WebPGetInfo(data, (nuint)data.Length, out int w, out int h) == 0)
+        {
+            throw new InvalidDataException("Invalid WebP data.");
+        }
+
+        int byteCount = w * h * 4;
+        if (destination.Length < byteCount)
+        {
+            throw new ArgumentException($"Destination must be at least {byteCount} bytes.", nameof(destination));
+        }
+
         unsafe
         {
-            fixed (byte* dst = pixels)
+            fixed (byte* dst = destination)
             {
-                IntPtr result = NativeInterop.WebPDecodeBGRAInto(data, (nuint)data.Length, (IntPtr)dst, (nuint)pixels.Length, w * 4);
+                IntPtr result = NativeInterop.WebPDecodeBGRAInto(data, (nuint)data.Length, (IntPtr)dst, (nuint)byteCount, w * 4);
                 if (result == IntPtr.Zero)
                 {
                     throw new InvalidDataException("Failed to decode static WebP image.");
                 }
             }
         }
-        return pixels;
     }
 
     // -------------------------------------------------------------------------
@@ -234,10 +306,13 @@ public class WebPDecoder : IWebPDecoder, IAnimatedImageDecoder
     private static byte[] ReadFile(string filePath, bool pinned)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
-        using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete,
-                                      bufferSize: 1, FileOptions.SequentialScan);
+        using var fs = OpenRead(filePath);
         return ReadStream(fs, pinned);
     }
+
+    private static FileStream OpenRead(string filePath)
+        => new(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete,
+               bufferSize: 1, FileOptions.SequentialScan);
 
     /// <summary>
     /// Reads the remainder of <paramref name="stream"/> into a single exactly-sized

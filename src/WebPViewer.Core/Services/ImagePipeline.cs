@@ -80,7 +80,12 @@ public class ImagePipeline : IImagePipeline
 
             frameData = decoder.DecodeFrame(image.FilePath, frameIndex);
 
-            _frameCache.Set(cacheKey, frameData);
+            // Only animation frames are worth caching. A static image is decoded once
+            // and then lives in the UI bitmap; caching it too would double its memory.
+            if (image.IsAnimated)
+            {
+                _frameCache.Set(cacheKey, frameData);
+            }
             return frameData;
         }, ct);
     }
@@ -103,6 +108,39 @@ public class ImagePipeline : IImagePipeline
         {
             ct.ThrowIfCancellationRequested();
             return animated.OpenAnimation(image.FilePath);
+        }, ct);
+    }
+
+    /// <inheritdoc />
+    public Task DecodeFrameIntoAsync(WebPImage image, int frameIndex, Memory<byte> destination, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(image);
+        ArgumentOutOfRangeException.ThrowIfNegative(frameIndex);
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(frameIndex, image.FrameCount);
+
+        int byteCount = image.Width * image.Height * 4;
+        if (destination.Length < byteCount)
+        {
+            throw new ArgumentException($"Destination must be at least {byteCount} bytes.", nameof(destination));
+        }
+
+        var ext = Path.GetExtension(image.FilePath);
+        var decoder = _decoders.FirstOrDefault(d =>
+            d.SupportedExtensions.Contains(ext, StringComparer.OrdinalIgnoreCase))
+            ?? throw new NotSupportedException($"No decoder found for extension {ext}");
+
+        return Task.Run(() =>
+        {
+            ct.ThrowIfCancellationRequested();
+
+            if (decoder is IDirectFrameDecoder direct)
+            {
+                direct.DecodeFrameInto(image.FilePath, frameIndex, destination.Span);
+            }
+            else
+            {
+                decoder.DecodeFrame(image.FilePath, frameIndex).AsSpan(0, byteCount).CopyTo(destination.Span);
+            }
         }, ct);
     }
 }
