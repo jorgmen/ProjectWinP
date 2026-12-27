@@ -2,6 +2,7 @@
     x:Class="WebPViewer.WinUI.Views.MainWindow"
     xmlns:materialIcons="using:Material.Icons.WinUI3"
     xmlns:converters="using:WebPViewer.WinUI.Converters"
+    xmlns:controls="using:WebPViewer.WinUI.Controls"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:local="using:WebPViewer.WinUI.Views"
@@ -120,34 +121,6 @@
                         OverflowButtonVisibility="Collapsed"
                         HorizontalAlignment="Center">
 
-                <!-- ── Animation Controls ────────────────────────────────── -->
-                <AppBarButton x:Name="PrevFrameButton" Label="Prev Frame"
-                              Click="PrevFrameButton_Click"
-                              Visibility="Collapsed">
-                    <AppBarButton.Icon>
-                        <converters:MaterialPathIcon Kind="SkipPrevious" />
-                    </AppBarButton.Icon>
-                </AppBarButton>
-
-                <!-- PlayPauseButton icon is swapped at runtime -->
-                <AppBarButton x:Name="PlayPauseButton" Label="Play"
-                              Click="PlayPauseButton_Click"
-                              Visibility="Collapsed">
-                    <AppBarButton.Icon>
-                        <converters:MaterialPathIcon Kind="Play" />
-                    </AppBarButton.Icon>
-                </AppBarButton>
-
-                <AppBarButton x:Name="NextFrameButton" Label="Next Frame"
-                              Click="NextFrameButton_Click"
-                              Visibility="Collapsed">
-                    <AppBarButton.Icon>
-                        <converters:MaterialPathIcon Kind="SkipNext" />
-                    </AppBarButton.Icon>
-                </AppBarButton>
-
-                <AppBarSeparator x:Name="AnimationSeparator" Visibility="Collapsed" />
-
                 <AppBarButton x:Name="RotateButton" Label="Rotate"
                               Click="RotateButton_Click">
                     <AppBarButton.Icon>
@@ -210,7 +183,9 @@
         </Grid>
 
         <!-- Main Content: Image Viewer -->
-        <Grid Grid.Row="2" AllowDrop="True"
+        <!-- Transparent background: pointer movement is tracked over empty areas too -->
+        <Grid x:Name="ViewerArea" Grid.Row="2" AllowDrop="True"
+              Background="Transparent"
               DragOver="Grid_DragOver"
               Drop="Grid_Drop">
 
@@ -242,32 +217,25 @@
                           MaxZoomFactor="10"
                           ViewChanged="ImageScrollViewer_ViewChanged"
                           Visibility="Collapsed">
-                <Grid x:Name="ImageGrid" HorizontalAlignment="Center" VerticalAlignment="Center">
-                    <Image x:Name="ImageDisplay"
-                           Stretch="None"
-                           RenderTransformOrigin="0.5,0.5">
-                        <Image.RenderTransform>
+                <!-- Sized to the visible part of the image (cropped and rotated) and clipped to it.
+                     A Canvas, so the full image can extend past it. See ApplyEditOptionsToView. -->
+                <Canvas x:Name="ImageStage" HorizontalAlignment="Center" VerticalAlignment="Center">
+                    <!-- Rotates and flips as a whole, so the crop overlay always works in image pixels -->
+                    <Grid x:Name="ImageGrid" RenderTransformOrigin="0.5,0.5">
+                        <Grid.RenderTransform>
                             <TransformGroup>
                                 <ScaleTransform x:Name="ImageScaleTransform" ScaleX="1" ScaleY="1" />
                                 <RotateTransform x:Name="ImageRotateTransform" Angle="0" />
                             </TransformGroup>
-                        </Image.RenderTransform>
-                    </Image>
+                        </Grid.RenderTransform>
 
-                    <Canvas x:Name="CropCanvas"
-                            Background="Transparent"
-                            Visibility="Collapsed"
-                            PointerPressed="CropCanvas_PointerPressed"
-                            PointerMoved="CropCanvas_PointerMoved"
-                            PointerReleased="CropCanvas_PointerReleased">
-                        <Rectangle x:Name="CropRectangle"
-                                   Stroke="DodgerBlue"
-                                   StrokeThickness="2"
-                                   StrokeDashArray="4 4"
-                                   Fill="#40000000"
-                                   Visibility="Collapsed" />
-                    </Canvas>
-                </Grid>
+                        <Image x:Name="ImageDisplay" Stretch="Fill" />
+
+                        <controls:CropOverlay x:Name="CropOverlay"
+                                              Visibility="Collapsed"
+                                              SelectionChanged="CropOverlay_SelectionChanged" />
+                    </Grid>
+                </Canvas>
             </ScrollViewer>
 
             <!-- Loading indicator -->
@@ -277,147 +245,234 @@
                           HorizontalAlignment="Center"
                           VerticalAlignment="Center" />
 
-            <!-- Left Side Navigation Button -->
-            <Button x:Name="PrevImageButton"
-                    HorizontalAlignment="Left"
-                    VerticalAlignment="Center"
-                    Width="48"
-                    Height="48"
-                    Margin="24,0,0,0"
-                    CornerRadius="24"
-                    Click="PrevImageButton_Click"
-                    IsEnabled="False"
-                    Visibility="Collapsed"
-                    Canvas.ZIndex="10"
-                    Background="{ThemeResource SystemControlBackgroundBaseLowBrush}"
-                    BorderBrush="{ThemeResource SystemControlBackgroundBaseMediumLowBrush}"
-                    BorderThickness="1"
-                    Padding="0"
-                    ToolTipService.ToolTip="Previous Image">
-                <Button.Content>
-                    <converters:MaterialPathIcon Kind="ChevronLeft" Width="28" Height="28" />
-                </Button.Content>
-                <Button.KeyboardAccelerators>
-                    <KeyboardAccelerator Key="Left" />
-                </Button.KeyboardAccelerators>
-            </Button>
+            <!-- Controls floating over the image. They fade out together while the mouse is still;
+                 opacity (not Visibility) keeps their keyboard shortcuts working while hidden. -->
+            <Grid x:Name="FloatingControls" Canvas.ZIndex="10">
+                <Grid.OpacityTransition>
+                    <ScalarTransition Duration="0:0:0.2" />
+                </Grid.OpacityTransition>
 
-            <!-- Right Side Navigation Button -->
-            <Button x:Name="NextImageButton"
-                    HorizontalAlignment="Right"
-                    VerticalAlignment="Center"
-                    Width="48"
-                    Height="48"
-                    Margin="0,0,24,0"
-                    CornerRadius="24"
-                    Click="NextImageButton_Click"
-                    IsEnabled="False"
-                    Visibility="Collapsed"
-                    Canvas.ZIndex="10"
-                    Background="{ThemeResource SystemControlBackgroundBaseLowBrush}"
-                    BorderBrush="{ThemeResource SystemControlBackgroundBaseMediumLowBrush}"
-                    BorderThickness="1"
-                    Padding="0"
-                    ToolTipService.ToolTip="Next Image">
-                <Button.Content>
-                    <converters:MaterialPathIcon Kind="ChevronRight" Width="28" Height="28" />
-                </Button.Content>
-                <Button.KeyboardAccelerators>
-                    <KeyboardAccelerator Key="Right" />
-                </Button.KeyboardAccelerators>
-            </Button>
+                <!-- Left Side Navigation Button -->
+                <Button x:Name="PrevImageButton"
+                        HorizontalAlignment="Left"
+                        VerticalAlignment="Center"
+                        Width="48"
+                        Height="48"
+                        Margin="24,0,0,0"
+                        CornerRadius="24"
+                        Click="PrevImageButton_Click"
+                        IsEnabled="False"
+                        Visibility="Collapsed"
+                        Canvas.ZIndex="10"
+                        Background="{ThemeResource SystemControlBackgroundBaseLowBrush}"
+                        BorderBrush="{ThemeResource SystemControlBackgroundBaseMediumLowBrush}"
+                        BorderThickness="1"
+                        Padding="0"
+                        ToolTipService.ToolTip="Previous Image">
+                    <Button.Content>
+                        <converters:MaterialPathIcon Kind="ChevronLeft" Width="28" Height="28" />
+                    </Button.Content>
+                    <Button.KeyboardAccelerators>
+                        <KeyboardAccelerator Key="Left" />
+                    </Button.KeyboardAccelerators>
+                </Button>
 
-            <!-- ════════════════════════════════════════════════════════════
-                 Task 5.3 / 5.4 — Bottom zoom control bar (centered floating pill)
-                 Contains: Zoom Out · Zoom In · Fit/1:1 toggle · zoom level label
-                 ════════════════════════════════════════════════════════════ -->
-            <Border x:Name="ZoomControlBar"
+                <!-- Right Side Navigation Button -->
+                <Button x:Name="NextImageButton"
+                        HorizontalAlignment="Right"
+                        VerticalAlignment="Center"
+                        Width="48"
+                        Height="48"
+                        Margin="0,0,24,0"
+                        CornerRadius="24"
+                        Click="NextImageButton_Click"
+                        IsEnabled="False"
+                        Visibility="Collapsed"
+                        Canvas.ZIndex="10"
+                        Background="{ThemeResource SystemControlBackgroundBaseLowBrush}"
+                        BorderBrush="{ThemeResource SystemControlBackgroundBaseMediumLowBrush}"
+                        BorderThickness="1"
+                        Padding="0"
+                        ToolTipService.ToolTip="Next Image">
+                    <Button.Content>
+                        <converters:MaterialPathIcon Kind="ChevronRight" Width="28" Height="28" />
+                    </Button.Content>
+                    <Button.KeyboardAccelerators>
+                        <KeyboardAccelerator Key="Right" />
+                    </Button.KeyboardAccelerators>
+                </Button>
+
+                <!-- ════════════════════════════════════════════════════════════
+                     Task 5.3 / 5.4 — Bottom zoom control bar (centered floating pill)
+                     Contains: Zoom Out · zoom level · Zoom In · animation controls · Fit/1:1 toggle
+                     ════════════════════════════════════════════════════════════ -->
+                <Border x:Name="ZoomControlBar"
+                        HorizontalAlignment="Center"
+                        VerticalAlignment="Bottom"
+                        Margin="0,0,0,56"
+                        Padding="8,4"
+                        CornerRadius="24"
+                        Visibility="Collapsed"
+                        Canvas.ZIndex="20"
+                        Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                        BorderThickness="1">
+                    <StackPanel Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
+
+                        <!-- Zoom Out -->
+                        <Button x:Name="ZoomOutButton"
+                                Click="ZoomOutButton_Click"
+                                Width="36" Height="36"
+                                CornerRadius="18"
+                                Padding="0"
+                                Style="{StaticResource DefaultButtonStyle}"
+                                ToolTipService.ToolTip="Zoom Out (Ctrl+-)">
+                            <converters:MaterialPathIcon Kind="MagnifyMinus" Width="18" Height="18" />
+                            <Button.KeyboardAccelerators>
+                                <KeyboardAccelerator Modifiers="Control" Key="Subtract" />
+                            </Button.KeyboardAccelerators>
+                        </Button>
+
+                        <!-- Zoom Level Label -->
+                        <TextBlock x:Name="ZoomLevelLabel"
+                                   Text="100%"
+                                   VerticalAlignment="Center"
+                                   MinWidth="48"
+                                   TextAlignment="Center"
+                                   Style="{StaticResource CaptionTextBlockStyle}"
+                                   Margin="4,0" />
+
+                        <!-- Zoom In -->
+                        <Button x:Name="ZoomInButton"
+                                Click="ZoomInButton_Click"
+                                Width="36" Height="36"
+                                CornerRadius="18"
+                                Padding="0"
+                                Style="{StaticResource DefaultButtonStyle}"
+                                ToolTipService.ToolTip="Zoom In (Ctrl++)">
+                            <converters:MaterialPathIcon Kind="MagnifyPlus" Width="18" Height="18" />
+                            <Button.KeyboardAccelerators>
+                                <KeyboardAccelerator Modifiers="Control" Key="Add" />
+                            </Button.KeyboardAccelerators>
+                        </Button>
+
+                        <!-- Task 5.6 — Animation controls (animated images only).
+                             AllowFocusOnInteraction=False keeps Space as play/pause after a click. -->
+                        <StackPanel x:Name="AnimationControls"
+                                    Orientation="Horizontal" Spacing="2"
+                                    Visibility="Collapsed">
+                            <Rectangle Width="1" Height="20" Margin="6,0"
+                                       Fill="{ThemeResource DividerStrokeColorDefaultBrush}" />
+
+                            <Button x:Name="PrevFrameButton"
+                                    Click="PrevFrameButton_Click"
+                                    Width="36" Height="36"
+                                    CornerRadius="18"
+                                    Padding="0"
+                                    AllowFocusOnInteraction="False"
+                                    AutomationProperties.Name="Previous frame"
+                                    ToolTipService.ToolTip="Previous frame">
+                                <converters:MaterialPathIcon Kind="SkipPrevious" Width="18" Height="18" />
+                            </Button>
+
+                            <!-- Icon and tooltip are swapped at runtime (SetPlayPauseState) -->
+                            <Button x:Name="PlayPauseButton"
+                                    Click="PlayPauseButton_Click"
+                                    Width="36" Height="36"
+                                    CornerRadius="18"
+                                    Padding="0"
+                                    AllowFocusOnInteraction="False">
+                                <converters:MaterialPathIcon x:Name="PlayPauseIcon" Kind="Play" Width="18" Height="18" />
+                            </Button>
+
+                            <Button x:Name="NextFrameButton"
+                                    Click="NextFrameButton_Click"
+                                    Width="36" Height="36"
+                                    CornerRadius="18"
+                                    Padding="0"
+                                    AllowFocusOnInteraction="False"
+                                    AutomationProperties.Name="Next frame"
+                                    ToolTipService.ToolTip="Next frame">
+                                <converters:MaterialPathIcon Kind="SkipNext" Width="18" Height="18" />
+                            </Button>
+                        </StackPanel>
+
+                        <!-- Separator line -->
+                        <Rectangle Width="1" Height="20" Margin="6,0"
+                                   Fill="{ThemeResource DividerStrokeColorDefaultBrush}" />
+
+                        <!-- Task 5.3 — Fit / 1:1 single toggle button.
+                             IsChecked=True → Fit mode (default).
+                             IsChecked=False → Actual size (1:1) mode. -->
+                        <ToggleButton x:Name="FitToggleButton"
+                                      Click="FitToggleButton_Click"
+                                      IsChecked="True"
+                                      Height="36"
+                                      CornerRadius="18"
+                                      Padding="10,0"
+                                      ToolTipService.ToolTip="Toggle Fit / Actual Size (1:1)">
+                            <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                <converters:MaterialPathIcon x:Name="FitToggleIcon"
+                                                            Kind="FitToScreen"
+                                                            Width="18" Height="18" />
+                                <TextBlock x:Name="FitToggleLabel"
+                                           Text="Fit"
+                                           Style="{StaticResource CaptionTextBlockStyle}"
+                                           VerticalAlignment="Center" />
+                            </StackPanel>
+                        </ToggleButton>
+                    </StackPanel>
+                </Border>
+
+                <!-- Frame scrubber slider (animated images only) -->
+                <Slider x:Name="FrameScrubber"
+                        VerticalAlignment="Bottom"
+                        HorizontalAlignment="Stretch"
+                        Margin="24,0,24,8"
+                        Visibility="Collapsed"
+                        Minimum="0"
+                        StepFrequency="1"
+                        SnapsTo="StepValues"
+                        ValueChanged="FrameScrubber_ValueChanged" />
+            </Grid>
+
+            <!-- Crop bar: replaces the floating controls while cropping -->
+            <Border x:Name="CropBar"
                     HorizontalAlignment="Center"
                     VerticalAlignment="Bottom"
-                    Margin="0,0,0,56"
-                    Padding="8,4"
+                    Margin="0,0,0,16"
+                    Padding="16,8,8,8"
                     CornerRadius="24"
                     Visibility="Collapsed"
                     Canvas.ZIndex="20"
-                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    Background="{ThemeResource SolidBackgroundFillColorBaseBrush}"
                     BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                     BorderThickness="1">
-                <StackPanel Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
-
-                    <!-- Zoom Out -->
-                    <Button x:Name="ZoomOutButton"
-                            Click="ZoomOutButton_Click"
-                            Width="36" Height="36"
-                            CornerRadius="18"
-                            Padding="0"
-                            Style="{StaticResource DefaultButtonStyle}"
-                            ToolTipService.ToolTip="Zoom Out (Ctrl+-)">
-                        <converters:MaterialPathIcon Kind="MagnifyMinus" Width="18" Height="18" />
-                        <Button.KeyboardAccelerators>
-                            <KeyboardAccelerator Modifiers="Control" Key="Subtract" />
-                        </Button.KeyboardAccelerators>
-                    </Button>
-
-                    <!-- Zoom Level Label -->
-                    <TextBlock x:Name="ZoomLevelLabel"
-                               Text="100%"
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <TextBlock Text="Drag the corners, or draw a new area"
                                VerticalAlignment="Center"
-                               MinWidth="48"
-                               TextAlignment="Center"
                                Style="{StaticResource CaptionTextBlockStyle}"
-                               Margin="4,0" />
-
-                    <!-- Zoom In -->
-                    <Button x:Name="ZoomInButton"
-                            Click="ZoomInButton_Click"
-                            Width="36" Height="36"
-                            CornerRadius="18"
-                            Padding="0"
-                            Style="{StaticResource DefaultButtonStyle}"
-                            ToolTipService.ToolTip="Zoom In (Ctrl++)">
-                        <converters:MaterialPathIcon Kind="MagnifyPlus" Width="18" Height="18" />
-                        <Button.KeyboardAccelerators>
-                            <KeyboardAccelerator Modifiers="Control" Key="Add" />
-                        </Button.KeyboardAccelerators>
-                    </Button>
-
-                    <!-- Separator line -->
-                    <Rectangle Width="1" Height="20" Margin="6,0"
-                               Fill="{ThemeResource DividerStrokeColorDefaultBrush}" />
-
-                    <!-- Task 5.3 — Fit / 1:1 single toggle button.
-                         IsChecked=True → Fit mode (default).
-                         IsChecked=False → Actual size (1:1) mode. -->
-                    <ToggleButton x:Name="FitToggleButton"
-                                  Click="FitToggleButton_Click"
-                                  IsChecked="True"
-                                  Height="36"
-                                  CornerRadius="18"
-                                  Padding="10,0"
-                                  ToolTipService.ToolTip="Toggle Fit / Actual Size (1:1)">
-                        <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
-                            <converters:MaterialPathIcon x:Name="FitToggleIcon"
-                                                        Kind="FitToScreen"
-                                                        Width="18" Height="18" />
-                            <TextBlock x:Name="FitToggleLabel"
-                                       Text="Fit"
-                                       Style="{StaticResource CaptionTextBlockStyle}"
-                                       VerticalAlignment="Center" />
-                        </StackPanel>
-                    </ToggleButton>
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <TextBlock x:Name="CropSizeLabel"
+                               VerticalAlignment="Center"
+                               MinWidth="88"
+                               TextAlignment="Center"
+                               Style="{StaticResource CaptionTextBlockStyle}" />
+                    <Button x:Name="CropResetButton" Content="Reset"
+                            CornerRadius="16"
+                            Click="CropResetButton_Click"
+                            ToolTipService.ToolTip="Select the whole image" />
+                    <Button x:Name="CropCancelButton" Content="Cancel"
+                            CornerRadius="16"
+                            Click="CropCancelButton_Click"
+                            ToolTipService.ToolTip="Discard changes (Esc)" />
+                    <Button x:Name="CropApplyButton" Content="Apply"
+                            CornerRadius="16"
+                            Style="{StaticResource AccentButtonStyle}"
+                            Click="CropApplyButton_Click"
+                            ToolTipService.ToolTip="Crop the image (Enter)" />
                 </StackPanel>
             </Border>
-
-            <!-- Frame scrubber slider (animated images only) -->
-            <Slider x:Name="FrameScrubber"
-                    VerticalAlignment="Bottom"
-                    HorizontalAlignment="Stretch"
-                    Margin="24,0,24,8"
-                    Visibility="Collapsed"
-                    Minimum="0"
-                    StepFrequency="1"
-                    SnapsTo="StepValues"
-                    ValueChanged="FrameScrubber_ValueChanged" />
 
             <!-- Error message -->
             <InfoBar x:Name="ErrorBar"

@@ -4,8 +4,10 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using WebPViewer.Core.Decoding;
 using WebPViewer.Core.Models;
@@ -35,6 +37,7 @@ public sealed partial class MainWindow : Window
     private readonly IImagePipeline _imagePipeline;
     private readonly DispatcherTimer _animationTimer;
     private readonly DispatcherTimer _slideshowTimer;
+    private readonly DispatcherTimer _hideControlsTimer;
 
     /// <summary>
     /// Streaming frame reader for the current animated image. Frames are decoded
@@ -44,6 +47,12 @@ public sealed partial class MainWindow : Window
 
     /// <summary>Bitmap reused for every frame of the current image (no per-frame allocations).</summary>
     private WriteableBitmap? _frameBitmap;
+
+    /// <summary>
+    /// Image whose pixels are on screen. Differs from the view model's current image
+    /// while a new one is still being decoded.
+    /// </summary>
+    private WebPImage? _displayedImage;
 
     /// <summary>Incremented on every load so a slow, superseded load can detect it.</summary>
     private int _loadGeneration;
@@ -111,10 +120,17 @@ public sealed partial class MainWindow : Window
         _slideshowTimer = new DispatcherTimer();
         _slideshowTimer.Tick += SlideshowTimer_Tick;
 
+        // Hides the floating controls once the mouse stops moving
+        _hideControlsTimer = new DispatcherTimer { Interval = ControlsHideDelay };
+        _hideControlsTimer.Tick += HideControlsTimer_Tick;
+
         // Listen for VM property changes
         _viewModel.PropertyChanged += ViewModel_PropertyChanged;
 
         this.InitializeComponent();
+
+        SetPlayPauseState(isPlaying: false);
+        TrackPointerForFloatingControls();
 
         // ── Task 4.6 — Restore persisted settings after XAML is ready ───────
         this.Activated += MainWindow_FirstActivated;
@@ -229,6 +245,9 @@ public sealed partial class MainWindow : Window
             var image = await _imagePipeline.LoadAsync(filePath);
             if (generation != _loadGeneration) return;
 
+            // Opening another image discards an unfinished crop
+            ExitCropMode();
+
             // Update the VM (reuses the metadata instead of loading the file again)
             _viewModel.SetLoadedImage(image);
 
@@ -265,24 +284,17 @@ public sealed partial class MainWindow : Window
             }
 
             // Update UI state
+            bool isFirstImage = ImageScrollViewer.Visibility == Visibility.Collapsed;
             DropHintPanel.Visibility = Visibility.Collapsed;
             ImageScrollViewer.Visibility = Visibility.Visible;
 
             // ── Tasks 5.3 / 5.4 — Show zoom bar; Fit is default on image load ─────
             ZoomControlBar.Visibility = Visibility.Visible;
-            SetFitToggleState(isFit: true);
             _viewModel.FitToWindowCommand.Execute(null);
-
-            _isUpdatingZoomProgrammatically = true;
-            if (ImageScrollViewer.ViewportWidth > 0 && ImageScrollViewer.ViewportHeight > 0)
-            {
-                var scaleX = (float)(ImageScrollViewer.ViewportWidth / image.Width);
-                var scaleY = (float)(ImageScrollViewer.ViewportHeight / image.Height);
-                var fitZoom = Math.Min(scaleX, scaleY);
-                fitZoom = Math.Max(0.1f, Math.Min(fitZoom, 10f));
-                ImageScrollViewer.ChangeView(null, null, fitZoom);
-            }
-            _isUpdatingZoomProgrammatically = false;
+            SetFitToggleState(isFit: true);
+            _displayedImage = image;
+            ApplyEditOptionsToView();
+            if (isFirstImage) ShowFloatingControls();
 
             // Enable edit / file buttons
             ExportButton.IsEnabled = true;
@@ -294,7 +306,6 @@ public sealed partial class MainWindow : Window
             AppTitleText.Text = $"WebP Viewer — {Path.GetFileName(filePath)}";
 
             // Update status bar
-            StatusDimensions.Text = $"{image.Width} × {image.Height}";
             StatusFileSize.Text = FormatFileSize(image.FileSizeBytes);
             StatusZoom.Text = $"{ImageScrollViewer.ZoomFactor * 100:F0}%";
 
@@ -453,25 +464,39 @@ public sealed partial class MainWindow : Window
         bool isFit = FitToggleButton.IsChecked == true;
         SetFitToggleState(isFit);
 
-        _isUpdatingZoomProgrammatically = true;
         if (isFit)
         {
             _viewModel.FitToWindowCommand.Execute(null);
-            if (_viewModel.CurrentImage is not null)
-            {
-                var scaleX = (float)(ImageScrollViewer.ViewportWidth / _viewModel.CurrentImage.Width);
-                var scaleY = (float)(ImageScrollViewer.ViewportHeight / _viewModel.CurrentImage.Height);
-                var fitZoom = Math.Min(scaleX, scaleY);
-                fitZoom = Math.Max(0.1f, Math.Min(fitZoom, 10f));
-                ImageScrollViewer.ChangeView(null, null, fitZoom);
-            }
+            FitImageToWindow();
         }
         else
         {
             _viewModel.ActualSizeCommand.Execute(null);
-            ImageScrollViewer.ChangeView(null, null, 1.0f);
+            _isUpdatingZoomProgrammatically = ImageScrollViewer.ChangeView(null, null, 1.0f);
         }
-        _isUpdatingZoomProgrammatically = false;
+    }
+
+    /// <summary>
+    /// Zooms so the visible part of the image (cropped and rotated) fills the viewer.
+    /// While cropping it leaves a margin, so the handles on the border can be grabbed.
+    /// </summary>
+    private void FitImageToWindow()
+    {
+        // The viewport and the content size must be up to date to compute the zoom.
+        ImageScrollViewer.UpdateLayout();
+        if (_displayedImage is null || ImageScrollViewer.ViewportWidth <= 0 || ImageScrollViewer.ViewportHeight <= 0) return;
+
+        var fitZoom = Math.Min(
+            ImageScrollViewer.ViewportWidth / ImageStage.Width,
+            ImageScrollViewer.ViewportHeight / ImageStage.Height);
+        if (_isCropModeActive) fitZoom *= 0.85;
+        fitZoom = Math.Clamp(fitZoom, 0.1, 10);
+
+        // ViewChanged is raised later, so the flag stays set until it arrives.
+        if (ImageScrollViewer.ChangeView(null, null, (float)fitZoom, disableAnimation: true))
+        {
+            _isUpdatingZoomProgrammatically = true;
+        }
     }
 
     private void ImageScrollViewer_ViewChanged(object? sender, ScrollViewerViewChangedEventArgs e)
@@ -489,6 +514,9 @@ public sealed partial class MainWindow : Window
             _viewModel.ZoomLevel = ImageScrollViewer.ZoomFactor;
             _viewModel.FitMode = FitMode.Manual;
         }
+
+        if (!e.IsIntermediate) _isUpdatingZoomProgrammatically = false;
+        if (_isCropModeActive) CropOverlay.SetZoom(ImageScrollViewer.ZoomFactor);
     }
 
     #endregion
@@ -540,6 +568,7 @@ public sealed partial class MainWindow : Window
                 StopAnimation();
                 HideAnimationControls();
                 _viewModel.CurrentImage = null;
+                _displayedImage = null;
                 DeleteButton.IsEnabled = false;
                 ExportButton.IsEnabled = false;
                 ResizeButton.IsEnabled = false;
@@ -579,8 +608,10 @@ public sealed partial class MainWindow : Window
     {
         if (_viewModel.CurrentImage is null) return;
 
-        int currentWidth = _viewModel.EditOptions.ResizeWidth ?? _viewModel.CurrentImage.Width;
-        int currentHeight = _viewModel.EditOptions.ResizeHeight ?? _viewModel.CurrentImage.Height;
+        // Resizing applies to the cropped image
+        var area = EditGeometry.GetKeptArea(_viewModel.EditOptions, _viewModel.CurrentImage.Width, _viewModel.CurrentImage.Height);
+        int currentWidth = _viewModel.EditOptions.ResizeWidth ?? area.Width;
+        int currentHeight = _viewModel.EditOptions.ResizeHeight ?? area.Height;
 
         var dialog = new ResizeDialog(currentWidth, currentHeight)
         {
@@ -597,102 +628,191 @@ public sealed partial class MainWindow : Window
     }
 
     private bool _isCropModeActive;
-    private bool _isDraggingCrop;
-    private Windows.Foundation.Point _cropStartPoint;
+    private bool _resumeAnimationAfterCrop;
 
+    /// <summary>
+    /// Enters crop mode: shows the whole image with the current selection, and replaces
+    /// the floating controls with the crop bar (Reset / Cancel / Apply).
+    /// </summary>
     private void CropButton_Click(object sender, RoutedEventArgs e)
     {
-        _isCropModeActive = !_isCropModeActive;
-        CropCanvas.Visibility = _isCropModeActive ? Visibility.Visible : Visibility.Collapsed;
+        if (_isCropModeActive || _displayedImage is not { } image || !ReferenceEquals(image, _viewModel.CurrentImage)) return;
 
-        if (_isCropModeActive)
-        {
-            CropButton.Label = "Cancel Crop";
-            CropButton.Icon = MaterialPathIcon.Create(MaterialIconKind.Close);
-            CropRectangle.Visibility = Visibility.Collapsed;
-            _viewModel.EditOptions.CropRect = null;
-        }
-        else
-        {
-            CropButton.Label = "Crop";
-            CropButton.Icon = MaterialPathIcon.Create(MaterialIconKind.Crop);
-            
-            // If we have a crop rectangle drawn, save it
-            if (CropRectangle.Visibility == Visibility.Visible && _viewModel.CurrentImage != null)
-            {
-                var left = Canvas.GetLeft(CropRectangle);
-                var top = Canvas.GetTop(CropRectangle);
-                var width = CropRectangle.Width;
-                var height = CropRectangle.Height;
+        _isCropModeActive = true;
+        _resumeAnimationAfterCrop = _viewModel.IsAnimating;
+        StopAnimation();
+        _viewModel.IsAnimating = false;
 
-                _viewModel.EditOptions.CropRect = new System.Drawing.Rectangle(
-                    (int)Math.Max(0, left),
-                    (int)Math.Max(0, top),
-                    (int)Math.Min(_viewModel.CurrentImage.Width - left, width),
-                    (int)Math.Min(_viewModel.CurrentImage.Height - top, height)
-                );
-                _viewModel.NotifyEditOptionsChanged();
-            }
-        }
+        SetEditingEnabled(false);
+        FloatingControls.Visibility = Visibility.Collapsed;
+        CropBar.Visibility = Visibility.Visible;
+        CropOverlay.Visibility = Visibility.Visible;
+        CropOverlay.Begin(image.Width, image.Height, _viewModel.EditOptions);
+
+        SetFitToggleState(isFit: true);
+        ApplyEditOptionsToView();
+        CropOverlay.SetZoom(ImageScrollViewer.ZoomFactor);
+        CropApplyButton.Focus(FocusState.Programmatic);
     }
 
-    private void CropCanvas_PointerPressed(object sender, PointerRoutedEventArgs e)
+    private void CropOverlay_SelectionChanged(object? sender, EventArgs e)
+    {
+        if (CropOverlay.Selection is not { } selection) return;
+        var size = EditGeometry.GetRotatedSize(selection.Bounds.Size, _viewModel.EditOptions.RotationDegrees);
+        CropSizeLabel.Text = $"{size.Width} × {size.Height}";
+    }
+
+    private void CropResetButton_Click(object sender, RoutedEventArgs e) => CropOverlay.Reset();
+
+    private void CropCancelButton_Click(object sender, RoutedEventArgs e) => ExitCropMode();
+
+    private void CropApplyButton_Click(object sender, RoutedEventArgs e) => ApplyCrop();
+
+    /// <summary>Keeps the selected area. The file itself only changes when it is exported.</summary>
+    private void ApplyCrop()
+    {
+        if (!_isCropModeActive || _displayedImage is not { } image || CropOverlay.Selection is not { } selection) return;
+
+        var options = _viewModel.EditOptions;
+        var oldArea = EditGeometry.GetKeptArea(options, image.Width, image.Height);
+        var newArea = selection.Bounds;
+        options.CropRect = selection.IsFullImage ? null : newArea;
+
+        // A resize chosen before keeps its scale, so the new area is not distorted.
+        if (options.ResizeWidth is { } width)
+            options.ResizeWidth = Math.Max(1, (int)Math.Round((double)width * newArea.Width / oldArea.Width));
+        if (options.ResizeHeight is { } height)
+            options.ResizeHeight = Math.Max(1, (int)Math.Round((double)height * newArea.Height / oldArea.Height));
+
+        ExitCropMode();
+    }
+
+    /// <summary>Leaves crop mode, showing the image with the crop that was last applied.</summary>
+    private void ExitCropMode()
     {
         if (!_isCropModeActive) return;
 
-        _isDraggingCrop = true;
-        _cropStartPoint = e.GetCurrentPoint(CropCanvas).Position;
-        
-        Canvas.SetLeft(CropRectangle, _cropStartPoint.X);
-        Canvas.SetTop(CropRectangle, _cropStartPoint.Y);
-        CropRectangle.Width = 0;
-        CropRectangle.Height = 0;
-        CropRectangle.Visibility = Visibility.Visible;
+        _isCropModeActive = false;
+        CropOverlay.Visibility = Visibility.Collapsed;
+        CropBar.Visibility = Visibility.Collapsed;
+        FloatingControls.Visibility = Visibility.Visible;
+        SetEditingEnabled(true);
 
-        CropCanvas.CapturePointer(e.Pointer);
-        e.Handled = true;
+        SetFitToggleState(isFit: true);
+        ApplyEditOptionsToView();
+        ShowFloatingControls();
+
+        if (_resumeAnimationAfterCrop && _animation is not null)
+        {
+            _viewModel.IsAnimating = true;
+            StartAnimation();
+        }
     }
 
-    private void CropCanvas_PointerMoved(object sender, PointerRoutedEventArgs e)
+    /// <summary>Blocks the actions that make no sense in the middle of a crop.</summary>
+    private void SetEditingEnabled(bool isEnabled)
     {
-        if (!_isDraggingCrop) return;
-
-        var currentPoint = e.GetCurrentPoint(CropCanvas).Position;
-
-        var minX = Math.Min(_cropStartPoint.X, currentPoint.X);
-        var minY = Math.Min(_cropStartPoint.Y, currentPoint.Y);
-        var width = Math.Abs(currentPoint.X - _cropStartPoint.X);
-        var height = Math.Abs(currentPoint.Y - _cropStartPoint.Y);
-
-        Canvas.SetLeft(CropRectangle, minX);
-        Canvas.SetTop(CropRectangle, minY);
-        CropRectangle.Width = width;
-        CropRectangle.Height = height;
-
-        e.Handled = true;
+        ExportButton.IsEnabled = isEnabled;
+        DeleteButton.IsEnabled = isEnabled;
+        RotateButton.IsEnabled = isEnabled;
+        FlipButton.IsEnabled = isEnabled;
+        ResizeButton.IsEnabled = isEnabled;
+        CropButton.IsEnabled = isEnabled;
+        UpdateDirectoryNavButtons();
     }
 
-    private void CropCanvas_PointerReleased(object sender, PointerRoutedEventArgs e)
-    {
-        if (!_isDraggingCrop) return;
-
-        _isDraggingCrop = false;
-        CropCanvas.ReleasePointerCapture(e.Pointer);
-        e.Handled = true;
-    }
-
+    /// <summary>
+    /// Shows the image as it will be exported: flipped, rotated and cropped.
+    /// While cropping, the whole image is shown instead.
+    /// </summary>
     private void ApplyEditOptionsToView()
     {
-        if (ImageRotateTransform != null)
+        // While another image is loading, the one on screen stays as it is.
+        if (_displayedImage is not { } image || !ReferenceEquals(image, _viewModel.CurrentImage)) return;
+
+        var options = _viewModel.EditOptions;
+        var area = _isCropModeActive
+            ? new System.Drawing.Rectangle(0, 0, image.Width, image.Height)
+            : EditGeometry.GetKeptArea(options, image.Width, image.Height);
+        var size = EditGeometry.GetRotatedSize(area.Size, options.RotationDegrees);
+        var offset = EditGeometry.GetImageOffset(area, options, image.Width, image.Height);
+
+        ImageRotateTransform.Angle = options.RotationDegrees;
+        ImageScaleTransform.ScaleX = options.FlipHorizontal ? -1 : 1;
+        ImageScaleTransform.ScaleY = options.FlipVertical ? -1 : 1;
+
+        ImageGrid.Width = image.Width;
+        ImageGrid.Height = image.Height;
+        Canvas.SetLeft(ImageGrid, offset.X);
+        Canvas.SetTop(ImageGrid, offset.Y);
+
+        ImageStage.Width = size.Width;
+        ImageStage.Height = size.Height;
+        ImageStage.Clip = _isCropModeActive
+            ? null // the crop handles stick out of the image
+            : new RectangleGeometry { Rect = new Windows.Foundation.Rect(0, 0, size.Width, size.Height) };
+
+        StatusDimensions.Text = options.CropRect is null || _isCropModeActive
+            ? $"{size.Width} × {size.Height}"
+            : $"{size.Width} × {size.Height} (cropped from {image.Width} × {image.Height})";
+
+        if (FitToggleButton.IsChecked == true) FitImageToWindow();
+    }
+
+    #endregion
+
+    #region Floating Controls Auto-Hide
+
+    /// <summary>How long the mouse must stay still before the floating controls hide.</summary>
+    private static readonly TimeSpan ControlsHideDelay = TimeSpan.FromSeconds(1.5);
+
+    /// <summary>Last pointer position over the viewer, in window coordinates; null when outside.</summary>
+    private Windows.Foundation.Point? _pointerPosition;
+    private bool _isPointerPressed;
+
+    private void TrackPointerForFloatingControls()
+    {
+        // handledEventsToo: buttons, the slider and the crop overlay mark these events as handled.
+        var handler = new PointerEventHandler(ViewerArea_PointerActivity);
+        ViewerArea.AddHandler(UIElement.PointerMovedEvent, handler, true);
+        ViewerArea.AddHandler(UIElement.PointerPressedEvent, handler, true);
+        ViewerArea.AddHandler(UIElement.PointerReleasedEvent, handler, true);
+        ViewerArea.PointerExited += (_, _) => _pointerPosition = null;
+    }
+
+    private void ViewerArea_PointerActivity(object sender, PointerRoutedEventArgs e)
+    {
+        var point = e.GetCurrentPoint(null);
+        bool isPressed = point.Properties.IsLeftButtonPressed;
+
+        // WinUI also raises PointerMoved when the content changes under a still mouse.
+        if (_pointerPosition == point.Position && isPressed == _isPointerPressed) return;
+
+        _pointerPosition = point.Position;
+        _isPointerPressed = isPressed;
+        ShowFloatingControls();
+    }
+
+    private void ShowFloatingControls()
+    {
+        FloatingControls.Opacity = 1;
+        FloatingControls.IsHitTestVisible = true;
+        _hideControlsTimer.Stop();
+        _hideControlsTimer.Start();
+    }
+
+    private void HideControlsTimer_Tick(object? sender, object e)
+    {
+        // Keep them while dragging the slider or pointing at a control; the timer checks again.
+        if (_pointerPosition is { } position &&
+            (_isPointerPressed || VisualTreeHelper.FindElementsInHostCoordinates(position, FloatingControls).Any()))
         {
-            ImageRotateTransform.Angle = _viewModel.EditOptions.RotationDegrees;
+            return;
         }
-        
-        if (ImageScaleTransform != null)
-        {
-            ImageScaleTransform.ScaleX = _viewModel.EditOptions.FlipHorizontal ? -1 : 1;
-            ImageScaleTransform.ScaleY = _viewModel.EditOptions.FlipVertical ? -1 : 1;
-        }
+
+        _hideControlsTimer.Stop();
+        FloatingControls.Opacity = 0;
+        FloatingControls.IsHitTestVisible = false;
     }
 
     #endregion
@@ -701,10 +821,7 @@ public sealed partial class MainWindow : Window
 
     private void ShowAnimationControls(WebPImage image)
     {
-        AnimationSeparator.Visibility = Visibility.Visible;
-        PrevFrameButton.Visibility = Visibility.Visible;
-        PlayPauseButton.Visibility = Visibility.Visible;
-        NextFrameButton.Visibility = Visibility.Visible;
+        AnimationControls.Visibility = Visibility.Visible;
 
         FrameScrubber.Visibility = Visibility.Visible;
         FrameScrubber.Maximum = image.FrameCount - 1;
@@ -715,10 +832,7 @@ public sealed partial class MainWindow : Window
 
     private void HideAnimationControls()
     {
-        AnimationSeparator.Visibility = Visibility.Collapsed;
-        PrevFrameButton.Visibility = Visibility.Collapsed;
-        PlayPauseButton.Visibility = Visibility.Collapsed;
-        NextFrameButton.Visibility = Visibility.Collapsed;
+        AnimationControls.Visibility = Visibility.Collapsed;
         FrameScrubber.Visibility = Visibility.Collapsed;
         StatusFrameInfo.Text = string.Empty;
         ReleaseAnimation();
@@ -738,8 +852,7 @@ public sealed partial class MainWindow : Window
     {
         if (_animation is null) return;
 
-        PlayPauseButton.Icon = MaterialPathIcon.Create(MaterialIconKind.Pause);
-        PlayPauseButton.Label = "Pause";
+        SetPlayPauseState(isPlaying: true);
 
         // Decode the next frame in the background while the current one is shown.
         _animation.PrefetchNext();
@@ -750,8 +863,16 @@ public sealed partial class MainWindow : Window
     private void StopAnimation()
     {
         _animationTimer.Stop();
-        PlayPauseButton.Icon = MaterialPathIcon.Create(MaterialIconKind.Play);
-        PlayPauseButton.Label = "Play";
+        SetPlayPauseState(isPlaying: false);
+    }
+
+    /// <summary>Icon-only button: the tooltip and the accessible name say what it does.</summary>
+    private void SetPlayPauseState(bool isPlaying)
+    {
+        var action = isPlaying ? "Pause" : "Play";
+        PlayPauseIcon.Kind = isPlaying ? MaterialIconKind.Pause : MaterialIconKind.Play;
+        ToolTipService.SetToolTip(PlayPauseButton, $"{action} (Space)");
+        AutomationProperties.SetName(PlayPauseButton, action);
     }
 
     private void AnimationTimer_Tick(object? sender, object e)
@@ -952,11 +1073,12 @@ public sealed partial class MainWindow : Window
     private void UpdateDirectoryNavButtons()
     {
         bool hasMultiple = _directoryFiles.Count > 1;
-        PrevImageButton.IsEnabled = hasMultiple;
+        bool canNavigate = hasMultiple && !_isCropModeActive;
+        PrevImageButton.IsEnabled = canNavigate;
         PrevImageButton.Visibility = hasMultiple ? Visibility.Visible : Visibility.Collapsed;
-        NextImageButton.IsEnabled = hasMultiple;
+        NextImageButton.IsEnabled = canNavigate;
         NextImageButton.Visibility = hasMultiple ? Visibility.Visible : Visibility.Collapsed;
-        SlideshowButton.IsEnabled = hasMultiple;
+        SlideshowButton.IsEnabled = canNavigate;
     }
 
     private async void PrevImageButton_Click(object sender, RoutedEventArgs e)
@@ -1129,14 +1251,23 @@ public sealed partial class MainWindow : Window
                 }
                 else if (_isCropModeActive)
                 {
-                    CropButton_Click(CropButton, null!);
+                    ExitCropMode();
+                    e.Handled = true;
+                }
+                break;
+
+            // Enter — apply the crop
+            case Windows.System.VirtualKey.Enter:
+                if (_isCropModeActive)
+                {
+                    ApplyCrop();
                     e.Handled = true;
                 }
                 break;
 
             // Space — play/pause animation in main viewer
             case Windows.System.VirtualKey.Space:
-                if (!_isSlideshowActive && _viewModel.CurrentImage?.IsAnimated == true)
+                if (!_isSlideshowActive && !_isCropModeActive && _viewModel.CurrentImage?.IsAnimated == true)
                 {
                     PlayPauseButton_Click(PlayPauseButton, null!);
                     e.Handled = true;
@@ -1171,16 +1302,7 @@ public sealed partial class MainWindow : Window
     private void RootGrid_SizeChanged(object sender, SizeChangedEventArgs e)
     {
         // Task 5.3 — Reapply fit zoom whenever the window is resized while Fit mode is active
-        if (FitToggleButton.IsChecked == true && _viewModel.CurrentImage != null)
-        {
-            _isUpdatingZoomProgrammatically = true;
-            var scaleX = (float)(ImageScrollViewer.ViewportWidth / _viewModel.CurrentImage.Width);
-            var scaleY = (float)(ImageScrollViewer.ViewportHeight / _viewModel.CurrentImage.Height);
-            var fitZoom = Math.Min(scaleX, scaleY);
-            fitZoom = Math.Max(0.1f, Math.Min(fitZoom, 10f));
-            ImageScrollViewer.ChangeView(null, null, fitZoom);
-            _isUpdatingZoomProgrammatically = false;
-        }
+        if (FitToggleButton.IsChecked == true) FitImageToWindow();
     }
 
     #endregion
@@ -1221,6 +1343,7 @@ public sealed partial class MainWindow : Window
     private async void MainWindow_Closed(object sender, WindowEventArgs args)
     {
         _animationTimer.Stop();
+        _hideControlsTimer.Stop();
         ReleaseAnimation();
 
         if (_settingsStore is null) return;
