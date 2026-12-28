@@ -24,7 +24,8 @@ public interface ISettingsStore
     void Set<T>(string key, T value);
 
     /// <summary>
-    /// Persists all pending settings changes to storage.
+    /// Persists all pending settings changes to storage before returning,
+    /// so it can be used while the application is closing.
     /// </summary>
-    Task SaveAsync();
+    void Save();
 }

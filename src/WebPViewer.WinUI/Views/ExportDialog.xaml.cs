@@ -6,7 +6,7 @@ using WebPViewer.Shared.ViewModels;
 namespace WebPViewer.WinUI.Views;
 
 /// <summary>
-/// Export dialog for converting WebP to PNG/JPEG/BMP.
+/// Export dialog for exporting to PNG, JPEG, WebP or AVIF.
 /// </summary>
 public sealed partial class ExportDialog : ContentDialog
 {
@@ -33,8 +33,11 @@ public sealed partial class ExportDialog : ContentDialog
             case ImageFormat.Jpeg:
                 JpegRadio.IsChecked = true;
                 break;
-            case ImageFormat.Bmp:
-                BmpRadio.IsChecked = true;
+            case ImageFormat.WebP:
+                WebPRadio.IsChecked = true;
+                break;
+            case ImageFormat.Avif:
+                AvifRadio.IsChecked = true;
                 break;
         }
     }
@@ -82,12 +85,12 @@ public sealed partial class ExportDialog : ContentDialog
 
     public Visibility GetQualitySliderVisibility(ImageFormat format)
     {
-        return format == ImageFormat.Jpeg ? Visibility.Visible : Visibility.Collapsed;
+        return format != ImageFormat.Png ? Visibility.Visible : Visibility.Collapsed;
     }
 
     public string GetQualitySliderHeader(int quality)
     {
-        return $"JPEG Quality ({quality}%)";
+        return $"Quality ({quality}%)";
     }
 
     public Visibility GetExportingProgressVisibility(bool isExporting)

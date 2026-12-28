@@ -57,7 +57,7 @@ The following questions were raised during the proposal phase and have been answ
 
 - Directory browsing — next/prev image in the same folder.
 - Slideshow mode with configurable interval.
-- Export / "Save As" — convert WebP → PNG, JPEG, BMP.
+- Export / "Save As" — convert images → JPG/JPEG, PNG, WebP, AVIF.
 - Basic editing: crop, resize, rotate/flip.
 - Keyboard shortcuts (arrows, Space, Escape, Ctrl+S, etc.).
 - Window position and recent files persistence.
@@ -102,7 +102,7 @@ The following questions were raised during the proposal phase and have been answ
 │                     Core Services (.NET 8 class library)             │
 │  ┌──────────────────┐  ┌──────────────┐  ┌───────────────────────┐   │
 │  │  WebPDecoder      │  │ ImagePipeline │  │ FormatConverter       │   │
-│  │  (libwebp interop)│  │ (decode →     │  │ (WebP→PNG/JPEG/BMP)   │   │
+│  │  (libwebp interop)│  │ (decode →     │  │ (→PNG/JPG/WebP/AVIF)  │   │
 │  │                   │  │  cache →      │  │                       │   │
 │  │                   │  │  render-ready) │  │                       │   │
 │  └──────────────────┘  └──────────────┘  └───────────────────────┘   │
@@ -124,7 +124,7 @@ WebPViewer.sln
 │   │   ├── Services/
 │   │   │   ├── IImagePipeline.cs     ← load → decode → cache → output
 │   │   │   ├── ImagePipeline.cs
-│   │   │   ├── IFormatConverter.cs   ← WebP → PNG/JPEG/BMP
+│   │   │   ├── IFormatConverter.cs   ← image → PNG/JPEG/WebP/AVIF
 │   │   │   └── FormatConverter.cs
 │   │   ├── Models/
 │   │   │   ├── WebPImage.cs          ← metadata, dimensions, frame count
@@ -276,7 +276,7 @@ WebPViewer.Shared     → WebPViewer.Core + CommunityToolkit.Mvvm + MS.Ext.DI
 | **1.2** libwebp P/Invoke layer | Implement `NativeInterop.cs` with P/Invoke signatures for `WebPGetInfo`, `WebPDecode*`, `WebPDemuxGetFrame`, `WebPAnimDecoderGetNext`, etc. Bundle `libwebp.dll` (win-x64) as a native asset. | **Completed** (DLLs resolved & sandbox verified) |
 | **1.3** `IWebPDecoder` + `WebPDecoder` | Static decode: stream → BGRA pixel buffer. Animated decode: stream → `List<AnimationFrame>` (pixels + duration per frame). | **Completed** (Full implementation verified; `IsStaticWebP` fast-path added; 35/35 unit tests green) |
 | **1.4** `IImagePipeline` + `ImagePipeline` | Async load from file path; frame cache (LRU, configurable max frames). | **Completed** (Pipeline & thread-safe LRU cache built) |
-| **1.5** `IFormatConverter` + `FormatConverter` | Convert decoded pixels → PNG/JPEG/BMP using `System.Drawing` or `SkiaSharp`. | **Completed** (Implemented using SkiaSharp) |
+| **1.5** `IFormatConverter` + `FormatConverter` | Convert decoded pixels → PNG/JPEG/WebP/AVIF using `SkiaSharp` and `Magick.NET` (AVIF). | **Completed** (Implemented using SkiaSharp) |
 | **1.6** Unit tests | Test static decode, animated decode (frame count, dimensions, durations), and format conversion against sample `.webp` files. | **Completed** (FormatConverter and decoder tests passing) |
 
 #### Sprint 2: Shared ViewModels & Abstractions (Week 3)
@@ -288,7 +288,7 @@ WebPViewer.Shared     → WebPViewer.Core + CommunityToolkit.Mvvm + MS.Ext.DI
 | **2.3** `ExportViewModel` | Properties: `SourcePath`, `TargetFormat`, `TargetPath`. Commands: `Export`, `Cancel`. | **Completed** (ViewModel fully implemented) |
 | **2.4** `SlideshowViewModel` | Properties: `Interval`, `IsRunning`, `CurrentFile`. Commands: `Start`, `Stop`, `Next`, `Prev`. | **Completed** (ViewModel fully implemented) |
 | **2.5** DI registration helpers | `ServiceCollectionExtensions.AddWebPViewerCore()` and `.AddWebPViewerShared()`. | **Completed** (DI services registered for UI heads) |
-| **2.6** Unit tests | Test VM state transitions, command execution, and property change notifications. | **In Progress** (Shared.Tests ready; awaiting backend integration) |
+| **2.6** Unit tests | Test VM state transitions, command execution, and property change notifications. | **Partial** (`ExportViewModel` has 5 tests. `ImageViewerViewModel` and `SlideshowViewModel` have none, see 5.17) |
 
 #### Sprint 3: WinUI 3 Views & Shell Integration (Weeks 4–5)
 
@@ -299,7 +299,7 @@ WebPViewer.Shared     → WebPViewer.Core + CommunityToolkit.Mvvm + MS.Ext.DI
 | **3.3** Animated playback | `DispatcherTimer` ticking through frames from `ImageViewerViewModel`. Play/pause button in toolbar. Frame scrubber slider. | **Completed** (DispatcherTimer, playback controls, exact frame durations via Decoder, and autoplay implemented in `MainWindow`) |
 | **3.4** Drag-and-drop | Handle `DragOver` / `Drop` on `MainWindow` to open `.webp` files. | **Completed** (Drag-and-drop handlers fully wired) |
 | **3.5** File dialog integration | `WinUIFileDialogService` using `FileOpenPicker` / `FileSavePicker`. | **Completed** (Implemented `WinUIFileDialogService` and handled window handles) |
-| **3.6** "Open with" shell integration | Configure `Package.appxmanifest` with `<uap:FileTypeAssociation>` for `.webp`. | **Completed** (Manifest updated: `uap:Logo` pointing to `Square44x44Logo.png` and `uap:InfoTip` added; TODO comment removed) |
+| **3.6** "Open with" shell integration | Configure `Package.appxmanifest` with `<uap:FileTypeAssociation>` for `.webp`. | **Partial** — the app is built unpackaged (`WindowsPackageType=None`), so Windows never reads the manifest, and `Assets/` is empty although the manifest needs its logos. See 5.16. Original note: (Manifest updated: `uap:Logo` pointing to `Square44x44Logo.png` and `uap:InfoTip` added; TODO comment removed) |
 | **3.7** Dark / light theme | WinUI auto-detects system theme. Add toggle in settings. | **Completed** (Theme toggle button in toolbar cycles Default → Light → Dark; applies via `RequestedTheme` on root element; icon and label update dynamically) |
 | **3.8** App startup | Wire DI container in `App.xaml.cs`. Handle activation via file association (args). | **Completed** (App startup scaffolded; DI configured; command-line args parsing implemented for shell verb activation) |
 
@@ -309,14 +309,14 @@ WebPViewer.Shared     → WebPViewer.Core + CommunityToolkit.Mvvm + MS.Ext.DI
 |---|---|---|
 | **4.1** Directory browsing | Next/prev image buttons. Read directory contents, filter to `.webp`, sort by name. | **Completed** (`IndexDirectory` scans the parent folder on every load; `PrevImageButton` / `NextImageButton` in toolbar wrap around with keyboard accelerators ← →; `SlideshowViewModel.Files` kept in sync) |
 | **4.2** Slideshow mode | Full-screen view, configurable interval, ESC to exit. | **Completed** (Full-screen overlay using `AppWindowPresenterKind.FullScreen`; `DispatcherTimer` auto-advances; `NumberBox` interval control (1–60 s); ESC / Space exits; ← → navigate manually) |
-| **4.3** Export dialog | UI for "Save As" → PNG/JPEG/BMP. Quality slider for JPEG. | **Completed** (ExportDialog layout, data bindings, quality handling, and ViewModel tests implemented) |
+| **4.3** Export dialog | UI for "Save As" → JPG/JPEG, PNG, WebP, AVIF. Quality slider for the lossy formats. | **Implemented on December 28; pending a test on Windows** — BMP export removed, WebP and AVIF added. See 5.9. Original note: (ExportDialog layout, data bindings, quality handling, and ViewModel tests implemented) |
 | **4.4** Basic editing | Crop (rectangle selection), resize (dialog with aspect lock), rotate 90°/flip. | **Completed** (Added EditOptions applied via SkiaSharp during export; Rotate, Flip, ResizeDialog, and Canvas-based Crop rectangle UI implemented) |
-| **4.5** Keyboard shortcuts | Arrows (nav), Space (play/pause), Ctrl+O (open), Ctrl+S (save/export), Ctrl+E (export), F11 (fullscreen toggle), Escape (exit fullscreen/slideshow/crop). | **Completed** (Full keyboard shortcut set implemented in `MainWindow.xaml.cs` Task 4.5 region; F11 toggles `AppWindowPresenterKind.FullScreen`; Space triggers play/pause for animated images; ESC exits crop mode, slideshow, or fullscreen) |
-| **4.6** Settings persistence | `JsonSettingsStore` — save window position, theme, recent files (last 10). | **Completed** (`RestoreSettings()` called on first window activation; `MainWindow_Closed` saves width, height, theme, and recent-files list to JSON via `ISettingsStore`; `AddToRecentFiles()` maintains a capped 10-entry MRU list) |
+| **4.5** Keyboard shortcuts | Arrows (nav), Space (play/pause), Ctrl+O (open), Ctrl+S (save/export), Ctrl+E (export), F11 (fullscreen toggle), Escape (exit fullscreen/slideshow/crop). | **Implemented on December 28; pending a test on Windows** — see 5.13. Original note: (Full keyboard shortcut set implemented in `MainWindow.xaml.cs` Task 4.5 region; F11 toggles `AppWindowPresenterKind.FullScreen`; Space triggers play/pause for animated images; ESC exits crop mode, slideshow, or fullscreen) |
+| **4.6** Settings persistence | `JsonSettingsStore` — save window position, theme, recent files (last 10). | **Implemented on December 28; pending a test on Windows** — see 5.12. Original note: (`RestoreSettings()` called on first window activation; `MainWindow_Closed` saves width, height, theme, and recent-files list to JSON via `ISettingsStore`; `AddToRecentFiles()` maintains a capped 10-entry MRU list) |
 | **4.8** *(Must)* Multi-format viewer — PNG | Extend `IImagePipeline` / viewer to open and display `.png` files using SkiaSharp (`SKBitmap.Decode`). Update file dialog filters and shell verb registration. | **Completed** (`SkiaImageDecoder` added to Core; `ImagePipeline` routes `.png` through Skia; file-open dialog filter and drag-and-drop accept PNG; `IndexDirectory` scans all supported formats; `FormatConverter` exports from PNG source) |
-| **4.9** *(Must)* Multi-format viewer — JPEG | Extend viewer to open `.jpg` / `.jpeg` files via SkiaSharp. Include EXIF orientation auto-correction. Update file dialog filters. | **Completed** (`.jpg`/`.jpeg` handled by `SkiaImageDecoder`; SkiaSharp applies EXIF auto-orientation automatically during `SKCodec` decode; file-open filter updated) |
+| **4.9** *(Must)* Multi-format viewer — JPEG | Extend viewer to open `.jpg` / `.jpeg` files via SkiaSharp. Include EXIF orientation auto-correction. Update file dialog filters. | **Implemented on December 28; pending a test on Windows** — see 5.10. Original note: (`.jpg`/`.jpeg` handled by `SkiaImageDecoder`; SkiaSharp applies EXIF auto-orientation automatically during `SKCodec` decode; file-open filter updated) |
 | **4.10** *(Must)* Multi-format viewer — GIF | Extend viewer to open and animate `.gif` files. Decode frames and durations using SkiaSharp `SKCodec`. Reuse the existing `DispatcherTimer` animation loop. Update file dialog filters. | **Completed** (`SkiaImageDecoder.LoadMetadata` extracts frame count and per-frame durations from `SKCodec.FrameInfo`; `FrameDurationsMs` stored on `WebPImage`; `DecodeFrame` composites GIF frames respecting disposal methods; existing `DispatcherTimer` loop reused) |
-| **4.11** *(Nice-to-have)* Multi-format viewer — additional SkiaSharp formats | Add support for formats natively decoded by SkiaSharp/Skia: BMP, TIFF, ICO, WBMP, PKM, KTX, ASTC, AVIF (where the installed Skia build supports it). Controlled via a feature-flag / format-capability query (`SKCodec.EncodedFormat`). | **Completed** (Added `Tiff`, `Ico`, `Wbmp`, `Pkm`, `Ktx`, `Astc`, `Avif` to `ImageFormat` enum; updated `SkiaImageDecoder.SupportedExtensions` and format mappings) |
+| **4.11** *(Nice-to-have)* Multi-format viewer — additional SkiaSharp formats | Add support for formats natively decoded by SkiaSharp/Skia: BMP, TIFF, ICO, WBMP, PKM, KTX, ASTC, AVIF (where the installed Skia build supports it). Controlled via a feature-flag / format-capability query (`SKCodec.EncodedFormat`). | **Partial** — BMP and ICO open. TIFF and AVIF fail: the bundled Skia has no decoder for them. WBMP, PKM, KTX and ASTC are untested. See 5.14. Original note: (Added `Tiff`, `Ico`, `Wbmp`, `Pkm`, `Ktx`, `Astc`, `Avif` to `ImageFormat` enum; updated `SkiaImageDecoder.SupportedExtensions` and format mappings) |
 | **4.12** Format abstraction — `IImageDecoder` | Introduce a thin `IImageDecoder` interface in `WebPViewer.Core` so PNG/JPEG/GIF/SkiaSharp decoders slot in beside `IWebPDecoder` without modifying the pipeline. Register decoders by MIME type / extension via DI. Update `ImageFormat` enum to include new format values. | **Completed** (`IWebPDecoder` inherits `IImageDecoder`; `ImagePipeline` and `FormatConverter` route via `IEnumerable<IImageDecoder>`; DI registers decoders cleanly as `IImageDecoder` singletons) |
 | **4.7** Final QA & bug fixes | Manual testing pass across Windows 10 and 11. | **Planned** |
 
@@ -333,6 +333,24 @@ WebPViewer.Shared     → WebPViewer.Core + CommunityToolkit.Mvvm + MS.Ext.DI
 | **5.7** Auto-hide floating controls | The controls floating over the image disappear when the mouse stays still for 1-2 seconds and reappear when it moves over the canvas. | **Completed** (Bottom bar, frame slider and side arrows are grouped in `FloatingControls` and fade out after 1.5 s; they stay while the pointer is over one of them. The top toolbar is not affected) |
 | **5.8** Crop rework | Make crop work on export and easy to understand. | **Completed** (`FormatConverter` crashed when exporting a crop because it used an image already disposed. New `CropOverlay` with handles and a shaded outside area, and a Reset / Cancel / Apply bar. The viewer shows the cropped result, also with rotate and flip) |
 
+#### Sprint 5 (continued): Fixes & Phase 1 Closing
+
+Added on December 27, 2026, after checking this plan against the code. Listed in the recommended order. File names are relative to `src/` unless they start with `tests/`.
+
+| Task | Details | Done when | Status |
+|---|---|---|---|
+| **5.9** Export formats (was: Fix BMP export) | Decided on December 28: BMP export is removed instead of fixed. Images are exported only to JPG/JPEG, PNG, WebP and AVIF; BMP files can still be opened. Skia encodes the first three. It has no AVIF encoder, so `AvifEncoder` uses `Magick.NET-Q8-x64` (Apache 2.0, adds about 25 MB, loaded only when exporting AVIF, x64 only). Every export is written to a temporary file that replaces the target only on success. Animated images export their first frame, and exporting over the animation itself is refused. | A failed export leaves the existing file intact; tests cover the four formats with real pixels. | **Implemented on December 28; pending a test on Windows** |
+| **5.10** Apply EXIF orientation | `SKCodec` reports the orientation (`EncodedOrigin`) but does not apply it. In `WebPViewer.Core/Decoding/SkiaImageDecoder.cs`, swap width/height in `LoadMetadata` when needed and rotate/mirror in `DecodeFrame` and `DecodeFrameInto`. Use the extra buffer only for images that need it, to keep the 4K memory gains. | A phone photo taken in portrait shows upright and exports upright, and crop matches; a test covers the 8 orientations. | **Implemented on December 28; pending a test on Windows** (`ExifOrientation.cs`; tests cover the 8 orientations, export and crop. EXIF orientation inside `.webp` files is still ignored) |
+| **5.11** Slideshow and delete keep the wrong position | (a) The slideshow moves `_currentDirectoryIndex` but the viewer keeps the old image, so after leaving it, Delete removes the wrong entry from the list (the file sent to the Recycle Bin is the right one) and the arrows jump. Load the last slide in the viewer on exit, and look up the deleted file by path. (b) Each slide is decoded twice: `UpdateSlideshowDisplay` loads it again after `LoadSlideshowFrameAsync`. (c) Preload the next slide. All in `WebPViewer.WinUI/Views/MainWindow.xaml.cs`. | Leaving the slideshow shows the last slide; Delete then goes to the right neighbour; each slide is decoded once. | **Implemented on December 28; pending a test on Windows** (`ShowSlideAsync` in `MainWindow.xaml.cs`. Open, Export and Delete shortcuts do nothing during the slideshow) |
+| **5.12** Reliable settings | `MainWindow_Closed` is `async void` and awaits `SaveAsync`, so the process can end before the file is written. Add a synchronous save to `JsonSettingsStore` (temporary file + move). Save the window position too, and do not save the size while in fullscreen. Recent files are stored but never shown: add a menu to the Open button. | Size, position and theme survive 10 quick close/open cycles; recent files can be opened from the menu. | **Implemented on December 28; pending a test on Windows** (`ISettingsStore.Save` replaces `SaveAsync`. The maximized state is saved too. Recent files are in a button next to Open) |
+| **5.13** ESC leaves fullscreen | In `RootGrid_KeyDown` (`MainWindow.xaml.cs`), when neither slideshow nor crop is active and the window is fullscreen, call `ToggleFullScreen()`. | F11 then ESC returns to the normal window. | **Implemented on December 28; pending a test on Windows** |
+| **5.14** One list of supported formats | The app offers TIFF but can never open it. The extension list is repeated in `MainWindow.xaml.cs` (twice), `App.xaml.cs` and `ImageViewerViewModel.cs`. Remove from `SkiaImageDecoder` the formats Skia cannot decode (TIFF, AVIF; check WBMP, PKM, KTX, ASTC with a real file) and use `IImagePipeline.GetSupportedExtensions()` everywhere. | Every format offered in the dialog opens, by dialog, drag-and-drop and command line. | **Planned** |
+| **5.15** Faster folder indexing and cold start | `IndexDirectory` lists and sorts the folder on the UI thread on every image change: move it to the background and repeat it only when the folder changes. Then measure cold start on the Windows PC in Release **before** changing anything (goal: < 100 ms). Candidates: ReadyToRun, a single window resize (today the constructor sets 1280×800 and `RestoreSettings` resizes again), cost of the Material icons. | Browsing a folder with thousands of images does not freeze; before/after startup times are written here. | **Planned** |
+| **5.16** "Open with" and installer | Build as MSIX (`WindowsPackageType`), add the missing logos to `WebPViewer.WinUI/Assets`, declare every supported format in `Package.appxmanifest`, and sign with a development certificate. A packaged app receives the file through `AppInstance.GetCurrent().GetActivatedEventArgs()`, so `App.HandleFileActivation` must read it there as well as from the arguments. Drop `win-arm64` or add its `libwebp` binaries: only `win-x64` ones are bundled, so WebP would fail on ARM64. | Installed on a clean PC, "Open with…" opens a `.webp` and a `.jpg`. | **Planned** |
+| **5.17** ViewModel tests (closes 2.6) | Cover `ImageViewerViewModel` (load, frames, zoom, rotate/flip, reset on new image) and `SlideshowViewModel` (next/prev wrap-around, empty list) in `tests/WebPViewer.Shared.Tests`. Make the `ExportViewModel` test that uses `C:\` paths portable, so it also passes on Linux in Phase 2. | `dotnet test` passes on Windows. | **Planned** |
+
+After these tasks, close Phase 1 with the manual pass on Windows 10 and 11 (**4.7**).
+
 #### Phase 1 Total: ~7–8 weeks (1 developer)
 
 ---
@@ -343,11 +361,11 @@ WebPViewer.Shared     → WebPViewer.Core + CommunityToolkit.Mvvm + MS.Ext.DI
 
 | Task | Details | Status |
 |---|---|---|
-| **6.1** Create `WebPViewer.Avalonia` project | Reference `Shared` and `Core`. Configure Avalonia 11+ templates. | **Completed** (Avalonia UI project fully scaffolded & linked) |
-| **6.2** `MainWindow.axaml` | Recreate main layout in Avalonia XAML. Use Avalonia's theming (FluentTheme). | **In Progress** (View scaffolded with basic layout templates) |
-| **6.3** `ImageViewerView.axaml` | Port image display. Use Avalonia's `Image` control or `SKCanvasView` (SkiaSharp). | **In Progress** (View scaffolded with placeholder stubs) |
-| **6.4** Platform services | Implement `IFileDialogService`, `INavigationService` for Avalonia. | **In Progress** (Avalonia platform service stubs created) |
-| **6.5** DI wiring | Same `AddWebPViewerCore()` + `AddWebPViewerShared()`, plus Avalonia-specific services. | **In Progress** (App and Program entry points structured) |
+| **6.1** Create `WebPViewer.Avalonia` project | Reference `Shared` and `Core`. Configure Avalonia 11+ templates. | **Completed** (Avalonia UI project scaffolded & linked; it uses Avalonia 12.0.3) |
+| **6.2** `MainWindow.axaml` | Recreate main layout in Avalonia XAML. Use Avalonia's theming (FluentTheme). | **Scaffolded** (Placeholder layout only) |
+| **6.3** `ImageViewerView.axaml` | Port image display. Use Avalonia's `Image` control or `SKCanvasView` (SkiaSharp). | **Scaffolded** (Shows a "Coming in Phase 2" text; no image display yet) |
+| **6.4** Platform services | Implement `IFileDialogService`, `INavigationService` for Avalonia. | **Scaffolded** (`AvaloniaFileDialogService` methods throw `NotImplementedException`) |
+| **6.5** DI wiring | Same `AddWebPViewerCore()` + `AddWebPViewerShared()`, plus Avalonia-specific services. | **Completed** (`App.axaml.cs` registers Core, Shared and the Avalonia services) |
 
 #### Sprint 7: Platform Integration & Packaging (Weeks 3–5)
 
@@ -378,7 +396,7 @@ WebPViewer.Shared     → WebPViewer.Core + CommunityToolkit.Mvvm + MS.Ext.DI
 ├─────────────────────────────────────────────────────────────────┤
 │                     PHASE 2 (timeline TBD)                      │
 │                                                                 │
-│  Sprint 5 ──────────── Sprint 6                                 │
+│  Sprint 6 ──────────── Sprint 7                                 │
 │  Avalonia views        Multi-RID, shell, CI/CD, testing         │
 │  Platform services     Linux/macOS packaging                    │
 │                                                                 │
@@ -404,9 +422,12 @@ The foundational layers and shared architectures are already successfully built 
 *   **Framework-Agnostic ViewModels**: State machines and command logic for key UI flows—including main navigation, zooming/panning, slideshow pacing, and export configurations—are fully implemented in the `Shared` layer using `CommunityToolkit.Mvvm`.
 
 ### Next Actions
-1.  Complete Sprint 4 remaining tasks: additional SkiaSharp format support (4.11), `IImageDecoder` full DI abstraction (4.12), and Final QA (4.7).
-2.  Begin Sprint 4 UI Redesign tasks (4.13–4.18): Material.Icons.WinUI3 integration, bottom zoom bar, split top bar, side nav icons.
-3.  Begin Sprint 5 Avalonia Project Setup.
+
+Updated on December 28, 2026.
+
+1.  **Now**: test tasks 5.9 to 5.13 on Windows. They are implemented, but the WinUI part has not been run yet.
+2.  **Next session**: 5.14 (formats), 5.15 (folder indexing and cold start), 5.16 ("Open with" and installer), 5.17 (ViewModel tests), and the final QA (4.7).
+3.  **Phase 2** (Avalonia, Sprints 6 and 7) starts once Phase 1 is closed.
 
 ---
 
@@ -465,4 +486,10 @@ The following layout and interaction decisions were made after reviewing the cur
 *   **Task 5.3 — Fit / 1:1 Toggle Behavior (Completed)**: Converted the Fit and 1:1 buttons to `AppBarToggleButton` in `MainWindow.xaml`. Implemented mutual exclusion logic in `MainWindow.xaml.cs` click handlers so selecting one automatically unchecks the other. Manual zooming (via Zoom In, Zoom Out, trackpad pinch, or mouse wheel) automatically unchecks both toggles and sets the ViewModel's `FitMode` to `Manual`. Default state on image load sets `FitButton.IsChecked = true` and `ActualSizeButton.IsChecked = false`, applying the fit-to-window layout calculations immediately. Added a window `SizeChanged` event handler that dynamically recalculates and applies the fit zoom factor to the ScrollViewer when window resizing occurs while "Fit" mode is active.
 *   **Task 5.4 — Split Top Control Bar (Completed)**: The single flat `CommandBar` was replaced with a `Grid` (5-column layout) hosting three independent `CommandBar` regions in Row 1 of the root `Grid`. **Left region**: Open, Export, and a new **Delete** button (sends current image to the Recycle Bin via `StorageFile.DeleteAsync(StorageDeleteOption.Default)`, confirms via `ContentDialog`, then auto-navigates to the next image). **Center region**: Animation controls (PrevFrame, Play/Pause, NextFrame — with an `AnimationSeparator` that is shown only for animated files) followed by editing controls (Rotate, Flip, Resize, Crop). **Right region**: Slideshow and Theme toggle. The zoom controls were extracted from the toolbar entirely and placed in a centered floating pill `Border` (`ZoomControlBar`) anchored to the bottom of the content area, containing Zoom Out, a zoom-level `TextBlock`, Zoom In, a visual divider, and the new single `FitToggleButton`. The pill is `Visibility.Collapsed` until an image is loaded. The `FitToggleButton` (`ToggleButton`, not `AppBarToggleButton`) unifies the 5.3 Fit/1:1 behavior: `IsChecked=True` → Fit, `IsChecked=False` → 1:1, `IsChecked=null` (indeterminate) → Manual zoom with live percentage feedback in its label.
 
+### 8.7 Progress Update (December 2026)
 
+*   **Animation playback (December 18)**: frames are decoded one at a time in the background (`AnimationFrameReader`, `IAnimationSession`) instead of all in memory. WebP animations use their real frame durations, and the red/blue swap is fixed. Tested on Windows.
+*   **Static 4K images (December 18)**: pixels are decoded straight into the bitmap shown on screen, with no intermediate copy and no cache entry. Tested on Windows.
+*   **Controls and crop (December 27)**: tasks 5.6, 5.7 and 5.8. Tested on Windows.
+*   **Plan review (December 27)**: statuses compared with the code. Tasks 3.6, 4.3, 4.5, 4.6, 4.9 and 4.11 went from Completed to Partial. The BMP export failure, the missing EXIF rotation and the TIFF/AVIF failures were reproduced by running `WebPViewer.Core` on Linux with the same SkiaSharp version (3.119.4); the rest comes from reading the code. The resulting work is in tasks 5.9–5.17. Earlier notes in section 8 are kept as history and may be out of date.
+*   **Export formats and fixes (December 28)**: tasks 5.9 to 5.13. `Core` and `Shared` were built and tested on Linux, and the WinUI C# code was compiled against the Windows App SDK; the XAML and the app itself still have to be tested on Windows. Notes above that mention BMP export are history.

@@ -38,22 +38,24 @@
         <StackPanel Grid.Row="1">
             <TextBlock Text="Output Format" Style="{StaticResource SectionHeaderStyle}" />
             <StackPanel Orientation="Horizontal" Spacing="24">
-                <RadioButton x:Name="PngRadio" Content="PNG (Lossless)" Tag="Png" 
+                <RadioButton x:Name="PngRadio" Content="PNG (Lossless)" MinWidth="0" Tag="Png" 
                              Checked="FormatRadioButton_Checked" GroupName="FormatGroup" />
-                <RadioButton x:Name="JpegRadio" Content="JPEG (Lossy)" Tag="Jpeg" 
+                <RadioButton x:Name="JpegRadio" Content="JPG / JPEG" MinWidth="0" Tag="Jpeg" 
                              Checked="FormatRadioButton_Checked" GroupName="FormatGroup" />
-                <RadioButton x:Name="BmpRadio" Content="BMP (Raw)" Tag="Bmp" 
+                <RadioButton x:Name="WebPRadio" Content="WebP" MinWidth="0" Tag="WebP" 
+                             Checked="FormatRadioButton_Checked" GroupName="FormatGroup" />
+                <RadioButton x:Name="AvifRadio" Content="AVIF" MinWidth="0" Tag="Avif" 
                              Checked="FormatRadioButton_Checked" GroupName="FormatGroup" />
             </StackPanel>
         </StackPanel>
 
-        <!-- Quality Slider (JPEG Only) -->
+        <!-- Quality Slider (lossy formats only) -->
         <StackPanel Grid.Row="2" 
                     Visibility="{x:Bind GetQualitySliderVisibility(ViewModel.TargetFormat), Mode=OneWay}">
-            <TextBlock Text="{x:Bind GetQualitySliderHeader(ViewModel.JpegQuality), Mode=OneWay}" 
+            <TextBlock Text="{x:Bind GetQualitySliderHeader(ViewModel.Quality), Mode=OneWay}" 
                        Style="{StaticResource SectionHeaderStyle}" />
             <Slider Minimum="1" Maximum="100" 
-                    Value="{x:Bind ViewModel.JpegQuality, Mode=TwoWay}"
+                    Value="{x:Bind ViewModel.Quality, Mode=TwoWay}"
                     TickFrequency="10" TickPlacement="Outside" />
         </StackPanel>
 

@@ -88,6 +88,19 @@
                     </AppBarButton.KeyboardAccelerators>
                 </AppBarButton>
 
+                <!-- Task 5.12 — Recent files; the menu is filled by UpdateRecentMenu -->
+                <AppBarButton x:Name="RecentButton" Label="Recent files"
+                              LabelPosition="Collapsed"
+                              ToolTipService.ToolTip="Recent files"
+                              IsEnabled="False">
+                    <AppBarButton.Icon>
+                        <converters:MaterialPathIcon Kind="History" />
+                    </AppBarButton.Icon>
+                    <AppBarButton.Flyout>
+                        <MenuFlyout x:Name="RecentMenu" />
+                    </AppBarButton.Flyout>
+                </AppBarButton>
+
                 <AppBarButton x:Name="ExportButton" Label="Export"
                               Click="ExportButton_Click"
                               KeyboardAcceleratorTextOverride="Ctrl+S"
@@ -489,6 +502,8 @@
               Grid.RowSpan="4"
               Background="Black"
               Visibility="Collapsed"
+              IsTabStop="True"
+              UseSystemFocusVisuals="False"
               KeyDown="SlideshowOverlay_KeyDown">
 
             <!-- Slideshow image display -->

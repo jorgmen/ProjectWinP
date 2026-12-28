@@ -10,6 +10,9 @@ namespace WebPViewer.Core.Decoding;
 /// For animated GIF the decoder uses <see cref="SKCodec"/> to iterate frames
 /// and extract per-frame durations, reusing the existing animation loop
 /// infrastructure (<see cref="AnimationFrame"/>).
+///
+/// Skia reports the EXIF orientation but does not apply it, so this class does:
+/// sizes and pixels are always those of the upright image.
 /// </summary>
 public class SkiaImageDecoder : IImageDecoder, IAnimatedImageDecoder, IDirectFrameDecoder
 {
@@ -48,9 +51,10 @@ public class SkiaImageDecoder : IImageDecoder, IAnimatedImageDecoder, IDirectFra
         using var codec = SKCodec.Create(stream)
             ?? throw new InvalidOperationException($"SkiaSharp could not decode '{filePath}'.");
 
-        var info = codec.Info;
         var frameCount = codec.FrameCount;
         if (frameCount == 0) frameCount = 1;
+
+        var (width, height) = UprightSize(codec);
 
         // Extract per-frame durations for animated formats (GIF)
         var frameDurations = new int[frameCount];
@@ -71,8 +75,8 @@ public class SkiaImageDecoder : IImageDecoder, IAnimatedImageDecoder, IDirectFra
         return new WebPImage
         {
             FilePath = filePath,
-            Width = info.Width,
-            Height = info.Height,
+            Width = width,
+            Height = height,
             FrameCount = frameCount,
             TotalDurationMs = totalMs,
             FileSizeBytes = fileInfo.Exists ? fileInfo.Length : 0,
@@ -95,7 +99,7 @@ public class SkiaImageDecoder : IImageDecoder, IAnimatedImageDecoder, IDirectFra
 
         // Zero-initialised: animated frames may not cover the whole canvas.
         var pixels = new byte[info.BytesSize];
-        DecodeInto(codec, info, pixels, FrameOptions(codec, frameIndex));
+        DecodeUpright(codec, info, pixels, FrameOptions(codec, frameIndex));
         return pixels;
     }
 
@@ -116,7 +120,7 @@ public class SkiaImageDecoder : IImageDecoder, IAnimatedImageDecoder, IDirectFra
         if (codec.FrameCount > 1)
             destination[..info.BytesSize].Clear();
 
-        DecodeInto(codec, info, destination, FrameOptions(codec, frameIndex));
+        DecodeUpright(codec, info, destination, FrameOptions(codec, frameIndex));
     }
 
     // SKData.Create(path) lets Skia read the file natively (no managed stream adapter).
@@ -128,6 +132,35 @@ public class SkiaImageDecoder : IImageDecoder, IAnimatedImageDecoder, IDirectFra
 
     private static SKImageInfo BgraInfo(SKCodec codec)
         => new(codec.Info.Width, codec.Info.Height, SKColorType.Bgra8888, SKAlphaType.Unpremul);
+
+    // Orientation is a property of still photos; animation sessions never rotate frames.
+    private static SKEncodedOrigin Orientation(SKCodec codec)
+        => codec.FrameCount > 1 ? SKEncodedOrigin.TopLeft : codec.EncodedOrigin;
+
+    private static (int Width, int Height) UprightSize(SKCodec codec)
+        => ExifOrientation.SwapsAxes(Orientation(codec))
+            ? (codec.Info.Height, codec.Info.Width)
+            : (codec.Info.Width, codec.Info.Height);
+
+    /// <summary>
+    /// Decodes into <paramref name="destination"/>. Only rotated or mirrored photos need
+    /// a second buffer; the rest are decoded in place.
+    /// </summary>
+    private static void DecodeUpright(SKCodec codec, SKImageInfo info, Span<byte> destination, SKCodecOptions options)
+    {
+        var orientation = Orientation(codec);
+        if (orientation == SKEncodedOrigin.TopLeft)
+        {
+            DecodeInto(codec, info, destination, options);
+            return;
+        }
+
+        // Native memory, released right away instead of waiting for the garbage collector.
+        using var encoded = new SKBitmap(info);
+        var encodedPixels = encoded.GetPixelSpan();
+        DecodeInto(codec, info, encodedPixels, options);
+        ExifOrientation.CopyUpright(encodedPixels, info.Width, info.Height, orientation, destination);
+    }
 
     // For frameIndex > 0 Skia composites the frame itself, decoding any required
     // prior frame (disposal / blending) internally.

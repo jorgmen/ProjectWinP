@@ -6,7 +6,7 @@ namespace WebPViewer.Core.Models;
 /// </summary>
 public enum ImageFormat
 {
-    /// <summary>WebP format (source and view format).</summary>
+    /// <summary>WebP format (static or animated — view; export writes a single image).</summary>
     WebP,
 
     /// <summary>PNG format (lossless — view and export).</summary>
@@ -15,7 +15,7 @@ public enum ImageFormat
     /// <summary>JPEG format (lossy — view and export).</summary>
     Jpeg,
 
-    /// <summary>BMP format (uncompressed export).</summary>
+    /// <summary>BMP format (view only; export not supported).</summary>
     Bmp,
 
     /// <summary>GIF format (static or animated — view only; export not supported).</summary>
@@ -27,5 +27,7 @@ public enum ImageFormat
     Pkm,
     Ktx,
     Astc,
+
+    /// <summary>AVIF format (export only: the bundled Skia cannot decode it).</summary>
     Avif
 }

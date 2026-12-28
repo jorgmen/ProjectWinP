@@ -6,7 +6,8 @@ namespace WebPViewer.Core.Services;
 
 /// <summary>
 /// Default implementation of <see cref="IFormatConverter"/>.
-/// Converts any supported source image (WebP, PNG, JPEG, GIF) to PNG, JPEG, or BMP output.
+/// Converts any supported source image to PNG, JPEG, WebP or AVIF.
+/// Animated images export their first frame.
 /// </summary>
 public class FormatConverter : IFormatConverter
 {
@@ -23,9 +24,9 @@ public class FormatConverter : IFormatConverter
         ArgumentException.ThrowIfNullOrWhiteSpace(inputPath);
         ArgumentException.ThrowIfNullOrWhiteSpace(outputPath);
 
-        if (format == ImageFormat.WebP || format == ImageFormat.Gif)
+        if (format is not (ImageFormat.Png or ImageFormat.Jpeg or ImageFormat.WebP or ImageFormat.Avif))
         {
-            throw new ArgumentException($"Export to {format} is not supported. Use PNG, JPEG, or BMP.", nameof(format));
+            throw new ArgumentException($"Export to {format} is not supported. Use PNG, JPEG, WebP or AVIF.", nameof(format));
         }
 
         await Task.Run(() =>
@@ -41,6 +42,11 @@ public class FormatConverter : IFormatConverter
                 ?? throw new NotSupportedException($"No decoder found for extension {ext}");
 
             var metadata = decoder.LoadMetadata(inputPath);
+            if (metadata.IsAnimated && string.Equals(Path.GetFullPath(inputPath), Path.GetFullPath(outputPath), StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException("Only the first frame is exported, so this would replace the animation. Choose another file name.");
+            }
+
             pixelData = decoder.DecodeFrame(inputPath, 0);
             width = metadata.Width;
             height = metadata.Height;
@@ -126,17 +132,9 @@ public class FormatConverter : IFormatConverter
                             }
                         }
 
-                        var skFormat = format switch
-                        {
-                            ImageFormat.Png => SKEncodedImageFormat.Png,
-                            ImageFormat.Jpeg => SKEncodedImageFormat.Jpeg,
-                            ImageFormat.Bmp => SKEncodedImageFormat.Bmp,
-                            _ => throw new ArgumentException($"Unsupported format: {format}")
-                        };
-
-                        using var data = imageToEncode.Encode(skFormat, quality);
-                        using var outStream = File.Create(outputPath);
-                        data.SaveTo(outStream);
+                        var encoded = Encode(imageToEncode, format, quality);
+                        ct.ThrowIfCancellationRequested();
+                        AtomicFile.WriteAllBytes(outputPath, encoded);
                     }
                     finally
                     {
@@ -145,6 +143,24 @@ public class FormatConverter : IFormatConverter
                 }
             }
         }, ct);
+    }
+
+    private static byte[] Encode(SKImage image, ImageFormat format, int quality)
+    {
+        if (format == ImageFormat.Avif) return AvifEncoder.Encode(image, quality);
+
+        var skFormat = format switch
+        {
+            ImageFormat.Png => SKEncodedImageFormat.Png,
+            ImageFormat.Jpeg => SKEncodedImageFormat.Jpeg,
+            ImageFormat.WebP => SKEncodedImageFormat.Webp,
+            _ => throw new ArgumentException($"Unsupported format: {format}", nameof(format))
+        };
+
+        // Encode returns null when Skia cannot write the image (for example, too large for WebP).
+        using var data = image.Encode(skFormat, quality)
+            ?? throw new InvalidOperationException($"The image could not be saved as {format}.");
+        return data.ToArray();
     }
 
     private static void Replace(ref SKImage current, SKImage next)

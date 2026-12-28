@@ -24,7 +24,7 @@ public class ExportViewModelTests
     public void Constructor_SetsDefaultValues()
     {
         Assert.Equal(ImageFormat.Png, _viewModel.TargetFormat);
-        Assert.Equal(85, _viewModel.JpegQuality);
+        Assert.Equal(85, _viewModel.Quality);
         Assert.False(_viewModel.IsExporting);
         Assert.False(_viewModel.ExportComplete);
         Assert.Null(_viewModel.ErrorMessage);
@@ -39,11 +39,34 @@ public class ExportViewModelTests
         _viewModel.TargetFormat = ImageFormat.Jpeg;
         Assert.Equal(@"C:\images\test.jpg", _viewModel.TargetPath);
 
-        _viewModel.TargetFormat = ImageFormat.Bmp;
-        Assert.Equal(@"C:\images\test.bmp", _viewModel.TargetPath);
+        _viewModel.TargetFormat = ImageFormat.WebP;
+        Assert.Equal(@"C:\images\test.webp", _viewModel.TargetPath);
+
+        _viewModel.TargetFormat = ImageFormat.Avif;
+        Assert.Equal(@"C:\images\test.avif", _viewModel.TargetPath);
 
         _viewModel.TargetFormat = ImageFormat.Png;
         Assert.Equal(@"C:\images\test.png", _viewModel.TargetPath);
+    }
+
+    [Fact]
+    public void OnTargetFormatChanged_ClearsTargetPath_WhenItWouldReplaceAnExistingFile()
+    {
+        var existing = Path.ChangeExtension(Path.GetTempFileName(), ".webp");
+        File.WriteAllText(existing, "original");
+        try
+        {
+            _viewModel.SourcePath = existing;
+            _viewModel.TargetPath = Path.ChangeExtension(existing, ".png");
+
+            _viewModel.TargetFormat = ImageFormat.WebP;
+
+            Assert.Null(_viewModel.TargetPath);
+        }
+        finally
+        {
+            File.Delete(existing);
+        }
     }
 
     [Fact]
@@ -53,7 +76,7 @@ public class ExportViewModelTests
         _viewModel.TargetFormat = ImageFormat.Jpeg;
 
         _fileDialogServiceMock
-            .Setup(f => f.SaveFileAsync("test.jpg", It.Is<IReadOnlyList<string>>(l => l.Contains("*.jpg"))))
+            .Setup(f => f.SaveFileAsync("test.jpg", It.Is<IReadOnlyList<string>>(l => l.SequenceEqual(new[] { "*.jpg", "*.jpeg" }))))
             .ReturnsAsync(@"C:\images\custom_name.jpg");
 
         await _viewModel.BrowseTargetCommand.ExecuteAsync(null);
@@ -68,7 +91,7 @@ public class ExportViewModelTests
         _viewModel.SourcePath = @"C:\images\test.webp";
         _viewModel.TargetPath = @"C:\images\test.jpg";
         _viewModel.TargetFormat = ImageFormat.Jpeg;
-        _viewModel.JpegQuality = 92;
+        _viewModel.Quality = 92;
 
         _formatConverterMock
             .Setup(f => f.ConvertAsync(@"C:\images\test.webp", @"C:\images\test.jpg", ImageFormat.Jpeg, 92, It.IsAny<EditOptions?>(), It.IsAny<CancellationToken>()))

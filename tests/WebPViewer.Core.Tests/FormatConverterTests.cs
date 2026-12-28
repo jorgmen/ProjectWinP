@@ -17,12 +17,15 @@ public class FormatConverterTests
         _converter = new FormatConverter(new IImageDecoder[] { _mockDecoder.Object });
     }
 
-    [Fact]
-    public async Task ConvertAsync_ThrowsArgumentException_WhenTargetFormatIsWebP()
+    [Theory]
+    [InlineData(ImageFormat.Bmp)]
+    [InlineData(ImageFormat.Gif)]
+    [InlineData(ImageFormat.Tiff)]
+    public async Task ConvertAsync_ThrowsArgumentException_WhenTargetFormatIsNotSupported(ImageFormat format)
     {
         // Act & Assert
         await Assert.ThrowsAsync<ArgumentException>(() =>
-            _converter.ConvertAsync("dummy.webp", "dummy_out.webp", ImageFormat.WebP));
+            _converter.ConvertAsync("dummy.webp", "dummy_out", format));
     }
 
     [Fact]

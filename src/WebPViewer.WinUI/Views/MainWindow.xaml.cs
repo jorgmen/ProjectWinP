@@ -81,6 +81,12 @@ public sealed partial class MainWindow : Window
     private int _slideshowIntervalSeconds = 5;
     private bool _isUpdatingZoomProgrammatically;
 
+    /// <summary>Incremented on every slide change so a slow, superseded decode can detect it.</summary>
+    private int _slideGeneration;
+
+    /// <summary>The slide after the current one, decoded in advance.</summary>
+    private (string FilePath, Task<WriteableBitmap?> Bitmap)? _nextSlide;
+
     // ── Task 4.6 — Settings ──────────────────────────────────────────────────
 
     private ISettingsStore? _settingsStore;
@@ -160,6 +166,8 @@ public sealed partial class MainWindow : Window
 
     private async void OpenButton_Click(object sender, RoutedEventArgs e)
     {
+        if (_isSlideshowActive) return; // the shortcut also works while the button is covered
+
         var fileDialogService = App.Current.Services.GetRequiredService<IFileDialogService>();
         // Task 4.8–4.10: include all supported image formats in the open dialog
         var filters = new List<string> { "*.webp", "*.png", "*.jpg", "*.jpeg", "*.gif", "*.bmp", "*.tif", "*.tiff" };
@@ -173,7 +181,7 @@ public sealed partial class MainWindow : Window
 
     private async void ExportButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_viewModel.CurrentImage is null) return;
+        if (_isSlideshowActive || _viewModel.CurrentImage is null) return;
 
         var formatConverter = App.Current.Services.GetRequiredService<IFormatConverter>();
         var fileDialogService = App.Current.Services.GetRequiredService<IFileDialogService>();
@@ -529,7 +537,8 @@ public sealed partial class MainWindow : Window
     /// </summary>
     private async void DeleteButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_viewModel.CurrentImage is null) return;
+        // During the slideshow the open image is not the one on screen
+        if (_isSlideshowActive || _viewModel.CurrentImage is null) return;
 
         var filePath = _viewModel.CurrentImage.FilePath;
         var fileName = Path.GetFileName(filePath);
@@ -554,8 +563,15 @@ public sealed partial class MainWindow : Window
             var storageFile = await StorageFile.GetFileFromPathAsync(filePath);
             await storageFile.DeleteAsync(StorageDeleteOption.Default); // Default = Recycle Bin
 
-            // Remove from directory index and navigate
-            _directoryFiles.RemoveAt(_currentDirectoryIndex);
+            // Remove from the lists and navigate. Looked up by path: the current
+            // position can point to another file, such as one that failed to load.
+            RemoveFromRecentFiles(filePath);
+            int deletedIndex = _directoryFiles.FindIndex(f => IsSamePath(f, filePath));
+            if (deletedIndex >= 0)
+            {
+                _directoryFiles.RemoveAt(deletedIndex);
+                _currentDirectoryIndex = deletedIndex; // now the image that followed it
+            }
 
             if (_directoryFiles.Count == 0)
             {
@@ -578,7 +594,7 @@ public sealed partial class MainWindow : Window
             else
             {
                 // Clamp index and navigate to the next image
-                _currentDirectoryIndex = Math.Min(_currentDirectoryIndex, _directoryFiles.Count - 1);
+                _currentDirectoryIndex = Math.Clamp(_currentDirectoryIndex, 0, _directoryFiles.Count - 1);
                 await LoadImageFromPathAsync(_directoryFiles[_currentDirectoryIndex]);
             }
         }
@@ -1060,8 +1076,7 @@ public sealed partial class MainWindow : Window
             .OrderBy(f => f, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
-        _currentDirectoryIndex = _directoryFiles.FindIndex(
-            f => string.Equals(f, filePath, StringComparison.OrdinalIgnoreCase));
+        _currentDirectoryIndex = _directoryFiles.FindIndex(f => IsSamePath(f, filePath));
 
         // Update the slideshow VM with the file list
         _slideshowViewModel.Files = _directoryFiles;
@@ -1069,6 +1084,8 @@ public sealed partial class MainWindow : Window
 
         UpdateDirectoryNavButtons();
     }
+
+    private static bool IsSamePath(string? a, string? b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
 
     private void UpdateDirectoryNavButtons()
     {
@@ -1095,6 +1112,13 @@ public sealed partial class MainWindow : Window
     {
         if (_directoryFiles.Count == 0) return;
 
+        // The arrow keys reach the viewer's buttons if the slideshow loses the focus
+        if (_isSlideshowActive)
+        {
+            await MoveSlideAsync(delta);
+            return;
+        }
+
         _currentDirectoryIndex = (_currentDirectoryIndex + delta + _directoryFiles.Count) % _directoryFiles.Count;
         await LoadImageFromPathAsync(_directoryFiles[_currentDirectoryIndex]);
     }
@@ -1110,22 +1134,22 @@ public sealed partial class MainWindow : Window
 
     private void StartSlideshow()
     {
-        if (_directoryFiles.Count < 2) return;
+        if (_isSlideshowActive || _directoryFiles.Count < 2) return;
 
         _isSlideshowActive = true;
 
         // Enter fullscreen presentation mode
+        RememberWindowBounds();
         var appWindow = GetAppWindowForCurrentWindow();
         appWindow.SetPresenter(AppWindowPresenterKind.FullScreen);
 
-        // Show the overlay and populate it
+        // Show the overlay; the layout must be up to date for it to take the focus
         SlideshowOverlay.Visibility = Visibility.Visible;
+        SlideshowOverlay.UpdateLayout();
         SlideshowOverlay.Focus(FocusState.Programmatic);
-        UpdateSlideshowDisplay();
 
-        // Start the auto-advance timer
         _slideshowTimer.Interval = TimeSpan.FromSeconds(_slideshowIntervalSeconds);
-        _slideshowTimer.Start();
+        _ = ShowSlideAsync(Math.Max(_currentDirectoryIndex, 0));
     }
 
     private void StopSlideshow()
@@ -1134,29 +1158,65 @@ public sealed partial class MainWindow : Window
 
         _isSlideshowActive = false;
         _slideshowTimer.Stop();
+        _slideGeneration++;
+        _nextSlide = null;
 
         // Exit fullscreen and hide the overlay
         var appWindow = GetAppWindowForCurrentWindow();
         appWindow.SetPresenter(AppWindowPresenterKind.Default);
 
         SlideshowOverlay.Visibility = Visibility.Collapsed;
+        SlideshowLoadingRing.IsActive = false;
         SlideshowImageDisplay.Source = null;
+
+        // Leave the viewer on the last slide. If it is the image already open,
+        // it is not loaded again, so its edits are kept.
+        var lastSlide = _directoryFiles[_currentDirectoryIndex];
+        if (!IsSamePath(lastSlide, _viewModel.CurrentImage?.FilePath))
+        {
+            _ = LoadImageFromPathAsync(lastSlide);
+        }
     }
 
-    private async void SlideshowTimer_Tick(object? sender, object e)
-    {
-        // Advance to the next image in the directory
-        _currentDirectoryIndex = (_currentDirectoryIndex + 1) % _directoryFiles.Count;
-        _slideshowViewModel.CurrentIndex = _currentDirectoryIndex;
+    private async void SlideshowTimer_Tick(object? sender, object e) => await MoveSlideAsync(+1);
 
-        await LoadSlideshowFrameAsync(_directoryFiles[_currentDirectoryIndex]);
-        UpdateSlideshowDisplay();
+    private Task MoveSlideAsync(int delta)
+        => ShowSlideAsync((_currentDirectoryIndex + delta + _directoryFiles.Count) % _directoryFiles.Count);
+
+    /// <summary>
+    /// Shows a slide without touching the main viewer, then prepares the next one.
+    /// The timer restarts once the slide is on screen, so each one gets its full time.
+    /// </summary>
+    private async Task ShowSlideAsync(int index)
+    {
+        _slideshowTimer.Stop();
+        int generation = ++_slideGeneration;
+        _currentDirectoryIndex = index;
+        _slideshowViewModel.CurrentIndex = index;
+
+        var filePath = _directoryFiles[index];
+        SlideshowFilenameText.Text = Path.GetFileName(filePath);
+        SlideshowIndexText.Text = $"{index + 1} of {_directoryFiles.Count}";
+
+        var decode = _nextSlide is { } next && next.FilePath == filePath ? next.Bitmap : DecodeSlideAsync(filePath);
+        _nextSlide = null;
+        SlideshowLoadingRing.IsActive = !decode.IsCompleted;
+        var bitmap = await decode;
+
+        // Another slide was requested meanwhile, or the slideshow ended.
+        if (generation != _slideGeneration) return;
+
+        SlideshowLoadingRing.IsActive = false;
+        SlideshowImageDisplay.Source = bitmap;
+        _slideshowTimer.Start();
+
+        var nextPath = _directoryFiles[(index + 1) % _directoryFiles.Count];
+        _nextSlide = (nextPath, DecodeSlideAsync(nextPath));
     }
 
-    /// <summary>Loads an image into the slideshow overlay without touching the main viewer.</summary>
-    private async Task LoadSlideshowFrameAsync(string filePath)
+    /// <summary>Decodes a slide in the background; null when the file cannot be opened.</summary>
+    private async Task<WriteableBitmap?> DecodeSlideAsync(string filePath)
     {
-        SlideshowLoadingRing.IsActive = true;
         try
         {
             var image = await _imagePipeline.LoadAsync(filePath);
@@ -1165,28 +1225,13 @@ public sealed partial class MainWindow : Window
             var bitmap = new WriteableBitmap(image.Width, image.Height);
             await _imagePipeline.DecodeFrameIntoAsync(image, 0, PixelBufferMemory.For(bitmap));
             bitmap.Invalidate();
-            SlideshowImageDisplay.Source = bitmap;
+            return bitmap;
         }
         catch
         {
-            // Skip broken images silently during slideshow
+            // A broken image must not stop the slideshow
+            return null;
         }
-        finally
-        {
-            SlideshowLoadingRing.IsActive = false;
-        }
-    }
-
-    private void UpdateSlideshowDisplay()
-    {
-        if (_currentDirectoryIndex < 0 || _currentDirectoryIndex >= _directoryFiles.Count) return;
-
-        var filePath = _directoryFiles[_currentDirectoryIndex];
-        SlideshowFilenameText.Text = Path.GetFileName(filePath);
-        SlideshowIndexText.Text = $"{_currentDirectoryIndex + 1} of {_directoryFiles.Count}";
-
-        // Load first frame immediately if not already shown
-        _ = LoadSlideshowFrameAsync(filePath);
     }
 
     private async void SlideshowOverlay_KeyDown(object sender, KeyRoutedEventArgs e)
@@ -1195,26 +1240,18 @@ public sealed partial class MainWindow : Window
         {
             case Windows.System.VirtualKey.Escape:
             case Windows.System.VirtualKey.Space:
-                StopSlideshow();
                 e.Handled = true;
+                StopSlideshow();
                 break;
 
             case Windows.System.VirtualKey.Left:
-                _slideshowTimer.Stop();
-                _currentDirectoryIndex = (_currentDirectoryIndex - 1 + _directoryFiles.Count) % _directoryFiles.Count;
-                await LoadSlideshowFrameAsync(_directoryFiles[_currentDirectoryIndex]);
-                UpdateSlideshowDisplay();
-                _slideshowTimer.Start();
                 e.Handled = true;
+                await MoveSlideAsync(-1);
                 break;
 
             case Windows.System.VirtualKey.Right:
-                _slideshowTimer.Stop();
-                _currentDirectoryIndex = (_currentDirectoryIndex + 1) % _directoryFiles.Count;
-                await LoadSlideshowFrameAsync(_directoryFiles[_currentDirectoryIndex]);
-                UpdateSlideshowDisplay();
-                _slideshowTimer.Start();
                 e.Handled = true;
+                await MoveSlideAsync(+1);
                 break;
         }
     }
@@ -1242,7 +1279,7 @@ public sealed partial class MainWindow : Window
     {
         switch (e.Key)
         {
-            // ESC — exit slideshow or crop mode
+            // ESC — exit slideshow, crop mode or fullscreen, in that order
             case Windows.System.VirtualKey.Escape:
                 if (_isSlideshowActive)
                 {
@@ -1252,6 +1289,11 @@ public sealed partial class MainWindow : Window
                 else if (_isCropModeActive)
                 {
                     ExitCropMode();
+                    e.Handled = true;
+                }
+                else if (GetAppWindowForCurrentWindow().Presenter.Kind == AppWindowPresenterKind.FullScreen)
+                {
+                    ToggleFullScreen();
                     e.Handled = true;
                 }
                 break;
@@ -1295,6 +1337,7 @@ public sealed partial class MainWindow : Window
         }
         else
         {
+            RememberWindowBounds();
             appWindow.SetPresenter(AppWindowPresenterKind.FullScreen);
         }
     }
@@ -1321,11 +1364,27 @@ public sealed partial class MainWindow : Window
     {
         if (_settingsStore is null) return;
 
-        // Restore window size
+        // Restore window size, and its position unless that monitor is no longer connected
         var width = _settingsStore.Get("window.width", 1280);
         var height = _settingsStore.Get("window.height", 800);
         var appWindow = GetAppWindowForCurrentWindow();
-        appWindow.Resize(new Windows.Graphics.SizeInt32(Math.Max(width, 400), Math.Max(height, 300)));
+        var size = new Windows.Graphics.SizeInt32(Math.Max(width, 400), Math.Max(height, 300));
+        var x = _settingsStore.Get<int?>("window.x", null);
+        var y = _settingsStore.Get<int?>("window.y", null);
+        var bounds = new Windows.Graphics.RectInt32(x ?? 0, y ?? 0, size.Width, size.Height);
+        if (x is not null && y is not null && DisplayArea.GetFromRect(bounds, DisplayAreaFallback.None) is not null)
+        {
+            appWindow.MoveAndResize(bounds);
+        }
+        else
+        {
+            appWindow.Resize(size);
+        }
+
+        if (_settingsStore.Get("window.maximized", false) && appWindow.Presenter is OverlappedPresenter presenter)
+        {
+            presenter.Maximize();
+        }
 
         // Restore theme
         var themeName = _settingsStore.Get("ui.theme", "Default");
@@ -1338,21 +1397,39 @@ public sealed partial class MainWindow : Window
         // Restore recent files list
         var recent = _settingsStore.Get<List<string>>("recent.files", new List<string>());
         _recentFiles = recent ?? new List<string>();
+        UpdateRecentMenu();
     }
 
-    private async void MainWindow_Closed(object sender, WindowEventArgs args)
+    /// <summary>
+    /// Stores the window size and position. Fullscreen, maximized and minimized windows
+    /// keep the last normal ones, so the window can go back to them.
+    /// </summary>
+    private void RememberWindowBounds()
+    {
+        var appWindow = GetAppWindowForCurrentWindow();
+        if (_settingsStore is null || appWindow.Presenter is not OverlappedPresenter presenter) return;
+        if (presenter.State == OverlappedPresenterState.Minimized) return;
+
+        bool isMaximized = presenter.State == OverlappedPresenterState.Maximized;
+        _settingsStore.Set("window.maximized", isMaximized);
+        if (isMaximized) return;
+
+        _settingsStore.Set("window.width", appWindow.Size.Width);
+        _settingsStore.Set("window.height", appWindow.Size.Height);
+        _settingsStore.Set("window.x", appWindow.Position.X);
+        _settingsStore.Set("window.y", appWindow.Position.Y);
+    }
+
+    private void MainWindow_Closed(object sender, WindowEventArgs args)
     {
         _animationTimer.Stop();
         _hideControlsTimer.Stop();
+        _slideshowTimer.Stop();
         ReleaseAnimation();
 
         if (_settingsStore is null) return;
 
-        // Persist window size
-        var appWindow = GetAppWindowForCurrentWindow();
-        var size = appWindow.Size;
-        _settingsStore.Set("window.width", size.Width);
-        _settingsStore.Set("window.height", size.Height);
+        RememberWindowBounds();
 
         // Persist theme
         _settingsStore.Set("ui.theme", _currentTheme.ToString());
@@ -1360,16 +1437,60 @@ public sealed partial class MainWindow : Window
         // Persist recent files
         _settingsStore.Set("recent.files", _recentFiles);
 
-        await _settingsStore.SaveAsync();
+        // Synchronous on purpose: the process may end as soon as this method returns.
+        try
+        {
+            _settingsStore.Save();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // The window is closing, there is nowhere to show this; the previous settings remain.
+            System.Diagnostics.Debug.WriteLine($"Settings not saved: {ex.Message}");
+        }
     }
 
     /// <summary>Adds a file to the top of the recent files list (max 10 entries).</summary>
     private void AddToRecentFiles(string filePath)
     {
-        _recentFiles.RemoveAll(f => string.Equals(f, filePath, StringComparison.OrdinalIgnoreCase));
+        _recentFiles.RemoveAll(f => IsSamePath(f, filePath));
         _recentFiles.Insert(0, filePath);
         if (_recentFiles.Count > MaxRecentFiles)
             _recentFiles.RemoveAt(_recentFiles.Count - 1);
+        UpdateRecentMenu();
+    }
+
+    private void RemoveFromRecentFiles(string filePath)
+    {
+        _recentFiles.RemoveAll(f => IsSamePath(f, filePath));
+        UpdateRecentMenu();
+    }
+
+    /// <summary>Fills the recent files menu: file names, with the full path as tooltip.</summary>
+    private void UpdateRecentMenu()
+    {
+        RecentMenu.Items.Clear();
+        foreach (var filePath in _recentFiles)
+        {
+            var item = new MenuFlyoutItem { Text = Path.GetFileName(filePath) };
+            ToolTipService.SetToolTip(item, filePath);
+            item.Click += async (_, _) => await OpenRecentFileAsync(filePath);
+            RecentMenu.Items.Add(item);
+        }
+        RecentButton.IsEnabled = _recentFiles.Count > 0;
+    }
+
+    private async Task OpenRecentFileAsync(string filePath)
+    {
+        if (!File.Exists(filePath))
+        {
+            RemoveFromRecentFiles(filePath);
+            ErrorBar.Title = "File not found";
+            ErrorBar.Message = $"{filePath} was moved or deleted.";
+            ErrorBar.IsOpen = true;
+            return;
+        }
+
+        await LoadImageFromPathAsync(filePath);
     }
 
     #endregion

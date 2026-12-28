@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
+using WebPViewer.Core.Services;
 
 namespace WebPViewer.Core.Settings;
 
@@ -11,7 +12,8 @@ public class JsonSettingsStore : ISettingsStore
 {
     private readonly string _filePath;
     private readonly ConcurrentDictionary<string, JsonElement> _settings = new();
-    private readonly SemaphoreSlim _saveLock = new(1, 1);
+    private static readonly JsonSerializerOptions _jsonOptions = new() { WriteIndented = true };
+    private readonly object _saveLock = new();
 
     /// <summary>
     /// Creates a new JSON settings store.
@@ -55,10 +57,9 @@ public class JsonSettingsStore : ISettingsStore
     }
 
     /// <inheritdoc />
-    public async Task SaveAsync()
+    public void Save()
     {
-        await _saveLock.WaitAsync();
-        try
+        lock (_saveLock)
         {
             var directory = Path.GetDirectoryName(_filePath);
             if (!string.IsNullOrEmpty(directory))
@@ -66,17 +67,7 @@ public class JsonSettingsStore : ISettingsStore
                 Directory.CreateDirectory(directory);
             }
 
-            var options = new JsonSerializerOptions
-            {
-                WriteIndented = true,
-            };
-
-            var json = JsonSerializer.Serialize(_settings, options);
-            await File.WriteAllTextAsync(_filePath, json);
-        }
-        finally
-        {
-            _saveLock.Release();
+            AtomicFile.WriteAllBytes(_filePath, JsonSerializer.SerializeToUtf8Bytes(_settings, _jsonOptions));
         }
     }
 
