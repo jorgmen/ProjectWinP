@@ -18,7 +18,7 @@
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="SkiaSharp" Version="3.119.4" />
-    <!-- Only used to export AVIF, which SkiaSharp cannot encode (see AvifEncoder) -->
+    <!-- Only used for AVIF, which SkiaSharp can neither decode nor encode (see AvifImageDecoder and AvifEncoder) -->
     <PackageReference Include="Magick.NET-Q8-x64" Version="15.1.2" />
   </ItemGroup>
 

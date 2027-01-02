@@ -215,7 +215,7 @@
                            HorizontalAlignment="Center"
                            Style="{StaticResource SubtitleTextBlockStyle}"
                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                <TextBlock Text="WebP · PNG · JPEG · GIF · BMP  |  Ctrl+O to open"
+                <TextBlock Text="WebP · PNG · JPEG · GIF · BMP · AVIF  |  Ctrl+O to open"
                            HorizontalAlignment="Center"
                            Style="{StaticResource CaptionTextBlockStyle}"
                            Foreground="{ThemeResource TextFillColorTertiaryBrush}" />

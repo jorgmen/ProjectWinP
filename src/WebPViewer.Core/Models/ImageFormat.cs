@@ -21,13 +21,12 @@ public enum ImageFormat
     /// <summary>GIF format (static or animated — view only; export not supported).</summary>
     Gif,
 
-    Tiff,
+    /// <summary>ICO format (view only; export not supported).</summary>
     Ico,
-    Wbmp,
-    Pkm,
-    Ktx,
-    Astc,
 
-    /// <summary>AVIF format (export only: the bundled Skia cannot decode it).</summary>
+    /// <summary>WBMP format (view only; export not supported).</summary>
+    Wbmp,
+
+    /// <summary>AVIF format (view and export; animated files show their first frame).</summary>
     Avif
 }

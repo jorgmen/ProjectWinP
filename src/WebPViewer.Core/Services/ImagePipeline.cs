@@ -9,6 +9,7 @@ namespace WebPViewer.Core.Services;
 /// <list type="bullet">
 ///   <item><description>WebP files → <see cref="IWebPDecoder"/> (native libwebp path)</description></item>
 ///   <item><description>PNG / JPEG / GIF / BMP / … → <see cref="SkiaImageDecoder"/></description></item>
+///   <item><description>AVIF files → <see cref="AvifImageDecoder"/></description></item>
 /// </list>
 /// Frames are cached via <see cref="FrameCache"/>.
 /// </summary>

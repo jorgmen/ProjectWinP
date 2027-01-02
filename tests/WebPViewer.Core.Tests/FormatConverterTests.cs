@@ -20,7 +20,7 @@ public class FormatConverterTests
     [Theory]
     [InlineData(ImageFormat.Bmp)]
     [InlineData(ImageFormat.Gif)]
-    [InlineData(ImageFormat.Tiff)]
+    [InlineData(ImageFormat.Ico)]
     public async Task ConvertAsync_ThrowsArgumentException_WhenTargetFormatIsNotSupported(ImageFormat format)
     {
         // Act & Assert

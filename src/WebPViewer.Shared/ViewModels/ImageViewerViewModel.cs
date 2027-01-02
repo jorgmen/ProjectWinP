@@ -46,7 +46,7 @@ public partial class ImageViewerViewModel(IImagePipeline imagePipeline, IFileDia
     [RelayCommand]
     private async Task OpenFileAsync(CancellationToken ct)
     {
-        var filters = new List<string> { "*.webp" };
+        var filters = _imagePipeline.GetSupportedExtensions().Select(ext => "*" + ext).ToList();
         var filePath = await _fileDialogService.OpenFileAsync(filters);
 
         if (filePath is not null)

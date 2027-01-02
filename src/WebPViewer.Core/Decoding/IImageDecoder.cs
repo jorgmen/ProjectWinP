@@ -4,8 +4,8 @@ namespace WebPViewer.Core.Decoding;
 
 /// <summary>
 /// Abstraction for format-specific image decoders (task 4.12 pre-requisite).
-/// Implementations exist for WebP (via libwebp P/Invoke) and all SkiaSharp-decoded
-/// formats: PNG, JPEG, GIF, BMP, TIFF, etc.
+/// Implementations exist for WebP (via libwebp P/Invoke), AVIF (via Magick.NET) and the
+/// formats decoded by SkiaSharp: PNG, JPEG, GIF, BMP, ICO and WBMP.
 /// </summary>
 public interface IImageDecoder
 {

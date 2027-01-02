@@ -65,8 +65,17 @@ public sealed partial class MainWindow : Window
 
     // ── Task 4.1 — Directory browsing ───────────────────────────────────────
 
-    /// <summary>All .webp files in the same directory as the currently open image.</summary>
+    /// <summary>All the images in the same directory as the currently open image.</summary>
     private List<string> _directoryFiles = new();
+
+    /// <summary>Listing that <see cref="_directoryFiles"/> comes from; null while a new folder is being listed.</summary>
+    private FolderIndex? _folderIndex;
+
+    /// <summary>Background update of the directory list started by the last load.</summary>
+    private Task _directoryUpdate = Task.CompletedTask;
+
+    /// <summary>Incremented on every directory update so a slow, superseded one can detect it.</summary>
+    private int _directoryRequest;
 
     /// <summary>Index of the currently displayed file inside <see cref="_directoryFiles"/>.</summary>
     private int _currentDirectoryIndex = -1;
@@ -93,14 +102,8 @@ public sealed partial class MainWindow : Window
     private List<string> _recentFiles = new();
     private const int MaxRecentFiles = 10;
 
-    // ── Supported extensions for multi-format viewer (tasks 4.8–4.10) ──────
-
-    private static readonly HashSet<string> _supportedExtensions =
-        new(StringComparer.OrdinalIgnoreCase)
-        {
-            ".webp", ".png", ".jpg", ".jpeg", ".gif",
-            ".bmp", ".tif", ".tiff", ".ico"
-        };
+    /// <summary>Extensions the registered decoders can open.</summary>
+    private readonly HashSet<string> _supportedExtensions;
 
     public MainWindow()
     {
@@ -109,6 +112,7 @@ public sealed partial class MainWindow : Window
         _viewModel = sp.GetRequiredService<ImageViewerViewModel>();
         _slideshowViewModel = sp.GetRequiredService<SlideshowViewModel>();
         _imagePipeline = sp.GetRequiredService<IImagePipeline>();
+        _supportedExtensions = new(_imagePipeline.GetSupportedExtensions(), StringComparer.OrdinalIgnoreCase);
         _settingsStore = sp.GetRequiredService<ISettingsStore>();
 
         // Configure custom title bar
@@ -169,8 +173,7 @@ public sealed partial class MainWindow : Window
         if (_isSlideshowActive) return; // the shortcut also works while the button is covered
 
         var fileDialogService = App.Current.Services.GetRequiredService<IFileDialogService>();
-        // Task 4.8–4.10: include all supported image formats in the open dialog
-        var filters = new List<string> { "*.webp", "*.png", "*.jpg", "*.jpeg", "*.gif", "*.bmp", "*.tif", "*.tiff" };
+        var filters = _supportedExtensions.Select(ext => "*" + ext).ToList();
         var filePath = await fileDialogService.OpenFileAsync(filters);
 
         if (filePath is not null)
@@ -329,8 +332,8 @@ public sealed partial class MainWindow : Window
                 HideAnimationControls();
             }
 
-            // ── Task 4.1 — Index the directory ─────────────────────────────
-            IndexDirectory(filePath);
+            // ── Task 4.1 — Index the directory (in the background) ─────────
+            _directoryUpdate = UpdateDirectoryAsync(filePath);
 
             // ── Task 4.6 — Track recent files ───────────────────────────────
             AddToRecentFiles(filePath);
@@ -559,6 +562,9 @@ public sealed partial class MainWindow : Window
 
         try
         {
+            // The next image is taken from the directory list, so it must be ready
+            await _directoryUpdate;
+
             // Use Windows Storage API to send to Recycle Bin
             var storageFile = await StorageFile.GetFileFromPathAsync(filePath);
             await storageFile.DeleteAsync(StorageDeleteOption.Default); // Default = Recycle Bin
@@ -1055,28 +1061,51 @@ public sealed partial class MainWindow : Window
     #region Task 4.1 — Directory Browsing
 
     /// <summary>
-    /// Reads all supported image files from the directory of the given file path,
-    /// sorts them by name, and tracks the current index.
-    /// Supports WebP, PNG, JPEG, GIF, BMP (tasks 4.8–4.10).
+    /// Points the directory list at the image just opened. The folder is listed in the
+    /// background, and only when it is a different one or its files have changed.
     /// </summary>
-    private void IndexDirectory(string filePath)
+    private async Task UpdateDirectoryAsync(string filePath)
     {
-        var dir = Path.GetDirectoryName(filePath);
-        if (dir is null)
+        // The slideshow walks the current list, so it must not change underneath it
+        if (_isSlideshowActive) return;
+
+        int request = ++_directoryRequest;
+        if (_folderIndex?.IsFor(filePath) == true)
         {
-            _directoryFiles.Clear();
-            _currentDirectoryIndex = -1;
-            UpdateDirectoryNavButtons();
+            SetDirectoryFiles(_directoryFiles, filePath);
+        }
+        else
+        {
+            // The arrows must not go back to the previous folder while the new one is listed
+            _folderIndex = null;
+            SetDirectoryFiles(new List<string>(), filePath);
+        }
+
+        FolderIndex index;
+        try
+        {
+            // An image missing from the list means the list is out of date
+            index = await FolderIndex.GetAsync(filePath, _supportedExtensions, _currentDirectoryIndex >= 0 ? _folderIndex : null);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // The image itself is open; there is just nothing to browse
+            System.Diagnostics.Debug.WriteLine($"Folder not listed: {ex.Message}");
             return;
         }
 
-        _directoryFiles = Directory
-            .EnumerateFiles(dir, "*", SearchOption.TopDirectoryOnly)
-            .Where(f => _supportedExtensions.Contains(Path.GetExtension(f)))
-            .OrderBy(f => f, StringComparer.OrdinalIgnoreCase)
-            .ToList();
+        if (request != _directoryRequest || _isSlideshowActive || ReferenceEquals(index, _folderIndex)) return;
 
-        _currentDirectoryIndex = _directoryFiles.FindIndex(f => IsSamePath(f, filePath));
+        // The user may have moved to another image of the folder meanwhile
+        var current = _currentDirectoryIndex >= 0 ? _directoryFiles[_currentDirectoryIndex] : filePath;
+        _folderIndex = index;
+        SetDirectoryFiles(index.Files.ToList(), current);
+    }
+
+    private void SetDirectoryFiles(List<string> files, string currentFile)
+    {
+        _directoryFiles = files;
+        _currentDirectoryIndex = files.FindIndex(f => IsSamePath(f, currentFile));
 
         // Update the slideshow VM with the file list
         _slideshowViewModel.Files = _directoryFiles;

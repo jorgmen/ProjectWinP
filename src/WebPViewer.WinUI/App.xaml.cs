@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using System.Diagnostics;
 using Microsoft.UI.Xaml;
+using WebPViewer.Core.Services;
 using WebPViewer.Shared.Abstractions;
 using WebPViewer.Shared.DependencyInjection;
 using WebPViewer.WinUI.Platform;
@@ -74,7 +75,7 @@ public partial class App : Application
 
     /// <summary>
     /// Checks command-line arguments for a supported image file path and opens it.
-    /// Handles the "Open with" shell verb for WebP, PNG, JPEG, GIF, and BMP.
+    /// Handles the "Open with" shell verb for every format the decoders support.
     /// </summary>
     private void HandleFileActivation()
     {
@@ -84,13 +85,11 @@ public partial class App : Application
         {
             var filePath = cmdArgs[1];
             var ext = Path.GetExtension(filePath).ToLowerInvariant();
-            var supported = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-            {
-                ".webp", ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff"
-            };
+            var supported = Services.GetRequiredService<IImagePipeline>().GetSupportedExtensions();
             if (File.Exists(filePath) && supported.Contains(ext))
             {
-                _ = _mainWindow!.OpenFromArgsAsync(filePath);
+                // A relative path has no folder to browse
+                _ = _mainWindow!.OpenFromArgsAsync(Path.GetFullPath(filePath));
             }
         }
     }

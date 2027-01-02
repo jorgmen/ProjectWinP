@@ -20,13 +20,14 @@ public static class ServiceCollectionExtensions
     /// <returns>The service collection for chaining.</returns>
     public static IServiceCollection AddWebPViewerCore(this IServiceCollection services, string settingsFilePath)
     {
-        // Decoding — WebP (native) + Skia (PNG / JPEG / GIF / BMP / …)
+        // Decoding — WebP (native) + Skia (PNG / JPEG / GIF / BMP / …) + Magick.NET (AVIF)
         // Register WebPDecoder as a concrete singleton and expose both interfaces
         services.AddSingleton<WebPDecoder>();
         services.AddSingleton<IWebPDecoder>(sp => sp.GetRequiredService<WebPDecoder>());
         services.AddSingleton<IImageDecoder>(sp => sp.GetRequiredService<WebPDecoder>());
         // Keep other decoder(s)
         services.AddSingleton<IImageDecoder, SkiaImageDecoder>();
+        services.AddSingleton<IImageDecoder, AvifImageDecoder>();
         services.AddSingleton<FrameCache>();
 
         // Services

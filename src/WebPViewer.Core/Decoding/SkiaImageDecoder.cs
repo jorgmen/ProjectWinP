@@ -4,8 +4,8 @@ using WebPViewer.Core.Models;
 namespace WebPViewer.Core.Decoding;
 
 /// <summary>
-/// SkiaSharp-based decoder that handles PNG, JPEG, GIF, BMP, TIFF, ICO, and any
-/// other format supported by the Skia codec bundled with SkiaSharp.
+/// SkiaSharp-based decoder that handles PNG, JPEG, GIF, BMP, ICO and WBMP.
+/// The bundled Skia has no decoder for TIFF, AVIF, PKM, KTX or ASTC.
 ///
 /// For animated GIF the decoder uses <see cref="SKCodec"/> to iterate frames
 /// and extract per-frame durations, reusing the existing animation loop
@@ -24,13 +24,8 @@ public class SkiaImageDecoder : IImageDecoder, IAnimatedImageDecoder, IDirectFra
         ".jpg", ".jpeg",
         ".gif",
         ".bmp",
-        ".tiff", ".tif",
         ".ico",
-        ".wbmp",
-        ".pkm",
-        ".ktx",
-        ".astc",
-        ".avif"
+        ".wbmp"
     ];
 
     /// <inheritdoc />
@@ -224,13 +219,8 @@ public class SkiaImageDecoder : IImageDecoder, IAnimatedImageDecoder, IDirectFra
         ".jpg" or ".jpeg" => ImageFormat.Jpeg,
         ".gif" => ImageFormat.Gif,
         ".bmp" => ImageFormat.Bmp,
-        ".tiff" or ".tif" => ImageFormat.Tiff,
         ".ico" => ImageFormat.Ico,
         ".wbmp" => ImageFormat.Wbmp,
-        ".pkm" => ImageFormat.Pkm,
-        ".ktx" => ImageFormat.Ktx,
-        ".astc" => ImageFormat.Astc,
-        ".avif" => ImageFormat.Avif,
         _ => ImageFormat.Png   // generic fallback
     };
 }
